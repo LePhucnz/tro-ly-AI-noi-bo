@@ -128,14 +128,41 @@ class CSVFileParser(BaseFileParser):
 
 
 class PDFFileParser(BaseFileParser):
-    """Parser xử lý tệp tài liệu PDF (.pdf)."""
+    """Parser xử lý tệp tài liệu PDF (.pdf) giữ nguyên thứ tự trang và cảnh báo trang nghi ngờ lỗi OCR."""
+
+    @staticmethod
+    def _assess_text_quality(text: str) -> str:
+        if not text or not text.strip():
+            return "empty"
+        printable_ratio = sum(1 for c in text if c.isprintable() or c in "\n\r\t") / max(len(text), 1)
+        alnum_ratio = sum(1 for c in text if c.isalnum()) / max(len(text), 1)
+        if printable_ratio < 0.85 or alnum_ratio < 0.20:
+            return "low_ocr_quality"
+        return "good"
 
     def parse(self, file_path: Path) -> List[Document]:
         # Thử sử dụng LangChain PyPDFLoader
         try:
             from langchain_community.document_loaders import PyPDFLoader
             loader = PyPDFLoader(str(file_path))
-            return loader.load()
+            raw_docs = loader.load()
+            docs: List[Document] = []
+            for idx, doc in enumerate(raw_docs, start=1):
+                text = (doc.page_content or "").strip()
+                if not text:
+                    continue
+                if "page" in doc.metadata and isinstance(doc.metadata["page"], int):
+                    page_num = doc.metadata["page"] + 1
+                else:
+                    page_num = idx
+                doc.metadata["page"] = page_num
+                doc.metadata["page_number"] = page_num
+                doc.metadata.setdefault("file_name", file_path.name)
+                doc.metadata.setdefault("document_name", file_path.name)
+                doc.metadata["ocr_quality"] = self._assess_text_quality(text)
+                docs.append(doc)
+            if docs:
+                return docs
         except ImportError:
             pass
         except Exception as e:
@@ -145,7 +172,7 @@ class PDFFileParser(BaseFileParser):
         try:
             import pypdf
             reader = pypdf.PdfReader(str(file_path))
-            docs: List[Document] = []
+            docs = []
             for i, page in enumerate(reader.pages, start=1):
                 text = page.extract_text() or ""
                 if text.strip():
@@ -155,7 +182,10 @@ class PDFFileParser(BaseFileParser):
                             metadata={
                                 "source": str(file_path),
                                 "file_name": file_path.name,
+                                "document_name": file_path.name,
                                 "page": i,
+                                "page_number": i,
+                                "ocr_quality": self._assess_text_quality(text),
                             },
                         )
                     )
@@ -174,40 +204,98 @@ class PDFFileParser(BaseFileParser):
 
 
 class DocxFileParser(BaseFileParser):
-    """Parser xử lý tệp Microsoft Word (.docx)."""
+    """
+    Parser xử lý tệp Microsoft Word (.docx):
+    - Duyệt tuần tự đúng thứ tự xuất hiện của Paragraphs (kèm Heading level) và Tables trong body XML.
+    - Bảo toàn cấu trúc bảng dưới dạng Markdown Table (`| col1 | col2 |`).
+    """
 
     def parse(self, file_path: Path) -> List[Document]:
-        # Thử sử dụng LangChain Docx2txtLoader
-        try:
-            from langchain_community.document_loaders import Docx2txtLoader
-            loader = Docx2txtLoader(str(file_path))
-            return loader.load()
-        except ImportError:
-            pass
-        except Exception as e:
-            logger.warning("Docx2txtLoader thất bại: %s, chuyển sang docx native", e)
-
-        # Fallback sang python-docx
+        # Ưu tiên python-docx để bảo toàn đúng thứ tự Heading, Paragraph và Table
         try:
             import docx
+            from docx.oxml.table import CT_Tbl
+            from docx.oxml.text.paragraph import CT_P
+            from docx.table import Table
+            from docx.text.paragraph import Paragraph
+
             doc = docx.Document(str(file_path))
-            full_text = [p.text for p in doc.paragraphs if p.text.strip()]
-            for table in doc.tables:
-                for row in table.rows:
-                    row_text = " | ".join(cell.text.strip() for cell in row.cells)
-                    if row_text.strip():
-                        full_text.append(row_text)
-            content = "\n".join(full_text)
+            blocks: List[str] = []
+
+            for child in doc.element.body.iterchildren():
+                if isinstance(child, CT_P):
+                    para = Paragraph(child, doc)
+                    text = para.text.strip()
+                    if not text:
+                        continue
+                    style_name = (para.style.name if para.style and para.style.name else "").lower()
+                    if "heading 1" in style_name or "title" in style_name:
+                        blocks.append(f"# {text}")
+                    elif "heading 2" in style_name:
+                        blocks.append(f"## {text}")
+                    elif "heading 3" in style_name:
+                        blocks.append(f"### {text}")
+                    elif "list" in style_name and not text.startswith(("-", "•", "*")):
+                        blocks.append(f"- {text}")
+                    else:
+                        blocks.append(text)
+                elif isinstance(child, CT_Tbl):
+                    table = Table(child, doc)
+                    table_rows: List[str] = []
+                    for r_idx, row in enumerate(table.rows):
+                        cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
+                        if any(cells):
+                            table_rows.append("| " + " | ".join(cells) + " |")
+                            if r_idx == 0 and len(cells) > 0:
+                                table_rows.append("| " + " | ".join(["---"] * len(cells)) + " |")
+                    if table_rows:
+                        blocks.append("\n".join(table_rows))
+
+            if not blocks:
+                # Fallback nếu iterchildren không khớp
+                for p in doc.paragraphs:
+                    if p.text.strip():
+                        blocks.append(p.text.strip())
+                for table in doc.tables:
+                    for row in table.rows:
+                        row_text = " | ".join(cell.text.strip() for cell in row.cells)
+                        if row_text.strip():
+                            blocks.append(f"| {row_text} |")
+
+            content = "\n\n".join(blocks)
             return [
                 Document(
                     page_content=content,
-                    metadata={"source": str(file_path), "file_name": file_path.name, "page": 1},
+                    metadata={
+                        "source": str(file_path),
+                        "file_name": file_path.name,
+                        "document_name": file_path.name,
+                        "page": 1,
+                        "page_number": 1,
+                    },
                 )
             ]
         except ImportError:
             pass
         except Exception as e:
-            raise DocumentLoadError(str(file_path), f"Lỗi đọc nội dung .docx: {e}")
+            logger.warning("python-docx parse thất bại (%s), thử Docx2txtLoader / XML fallback", e)
+
+        # Thử sử dụng LangChain Docx2txtLoader
+        try:
+            from langchain_community.document_loaders import Docx2txtLoader
+            loader = Docx2txtLoader(str(file_path))
+            docs = loader.load()
+            for d in docs:
+                d.metadata.setdefault("source", str(file_path))
+                d.metadata.setdefault("file_name", file_path.name)
+                d.metadata.setdefault("document_name", file_path.name)
+                d.metadata.setdefault("page", 1)
+                d.metadata.setdefault("page_number", 1)
+            return docs
+        except ImportError:
+            pass
+        except Exception as e:
+            logger.warning("Docx2txtLoader thất bại: %s, chuyển sang XML fallback", e)
 
         # Fallback giải nén file XML bên trong docx (docx thực chất là file zip)
         try:
@@ -216,13 +304,18 @@ class DocxFileParser(BaseFileParser):
             with zipfile.ZipFile(str(file_path)) as zf:
                 xml_content = zf.read("word/document.xml")
             tree = ET.fromstring(xml_content)
-            # Trích xuất toàn bộ text node trong namespace wordprocessingml
             texts = [node.text for node in tree.iter() if node.text and node.text.strip()]
             content = "\n".join(texts)
             return [
                 Document(
                     page_content=content,
-                    metadata={"source": str(file_path), "file_name": file_path.name, "page": 1},
+                    metadata={
+                        "source": str(file_path),
+                        "file_name": file_path.name,
+                        "document_name": file_path.name,
+                        "page": 1,
+                        "page_number": 1,
+                    },
                 )
             ]
         except Exception as e:

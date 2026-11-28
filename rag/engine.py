@@ -170,14 +170,19 @@ class CleanRAGCore(BaseRAGCore):
 
         # 2. Xây dựng messages cho LLM từ Anti-Hallucination Prompt
         # Chuyển SourceCitation sang dạng Document-like để format_context xử lý
-        citation_dicts = [
-            {
+        citation_dicts = []
+        for c in citations:
+            c_meta = getattr(c, "metadata", {}) or {}
+            citation_dicts.append({
                 "source": c.source,
                 "page": c.page,
                 "snippet": c.snippet,
-            }
-            for c in citations
-        ]
+                "chunk_id": c_meta.get("chunk_id"),
+                "chunk_index": c_meta.get("chunk_index"),
+                "chapter": c_meta.get("chapter"),
+                "article_number": c_meta.get("article_number"),
+                "article_title": c_meta.get("article_title"),
+            })
 
         # Chuyển chat_history sang dạng dict
         history_dicts = []
@@ -185,17 +190,88 @@ class CleanRAGCore(BaseRAGCore):
             if msg.content:
                 history_dicts.append({"role": msg.role, "content": msg.content})
 
+        # Quản lý ngân sách Token chi tiết (Token Budget Management) cho Tiếng Việt
+        def _estimate_vn_tokens(text_str: str) -> int:
+            if not text_str:
+                return 0
+            word_based = int(len(text_str.split()) * 1.38)
+            char_based = len(text_str) // 3
+            return max(word_based, char_based, 1)
+
+        max_prompt_budget = 6000
+        sys_tokens = _estimate_vn_tokens(AntiHallucinationPrompt.get_system_prompt())
+        query_tokens = _estimate_vn_tokens(query) + 120
+
+        # Ưu tiên giữ toàn bộ context tài liệu; cắt giảm lịch sử hội thoại trước nếu vượt ngân sách
+        active_history = history_dicts[-6:]
+        hist_tokens = sum(_estimate_vn_tokens(m.get("content", "")) for m in active_history)
+        ctx_tokens = sum(_estimate_vn_tokens(c.get("snippet", "")) + 35 for c in citation_dicts)
+
+        if sys_tokens + query_tokens + hist_tokens + ctx_tokens > max_prompt_budget and active_history:
+            active_history = active_history[-2:]
+            hist_tokens = sum(_estimate_vn_tokens(m.get("content", "")) for m in active_history)
+            logger.info("[RAG-TRACE][TokenManagement] Đã thu gọn chat_history xuống %d lượt.", len(active_history))
+
+        # Nếu riêng retrieved context vẫn vượt ngân sách, cắt có kiểm soát và thêm ghi chú minh bạch (không cắt âm thầm)
+        avail_ctx_budget = max(1200, max_prompt_budget - sys_tokens - query_tokens - hist_tokens)
+        if ctx_tokens > avail_ctx_budget and len(citation_dicts) > 1:
+            kept_citations = []
+            used_ctx = 0
+            omitted_count = 0
+            for c_item in citation_dicts:
+                item_tok = _estimate_vn_tokens(c_item.get("snippet", "")) + 35
+                if kept_citations and used_ctx + item_tok > avail_ctx_budget:
+                    omitted_count += 1
+                    continue
+                kept_citations.append(c_item)
+                used_ctx += item_tok
+            if omitted_count > 0:
+                kept_citations[-1] = dict(kept_citations[-1])
+                kept_citations[-1]["snippet"] = (
+                    kept_citations[-1]["snippet"]
+                    + f"\n\n[THÔNG BÁO GIỚI HẠN TOKEN: Còn {omitted_count} đoạn trích liên quan chưa thể hiển thị hết trong cùng một lượt do giới hạn bộ nhớ ngữ cảnh. Hãy thông báo rõ cho người dùng nếu cần hỏi chi tiết từng phần.]"
+                )
+                citation_dicts = kept_citations
+                logger.warning(
+                    "[RAG-TRACE][TokenManagement] Context vượt ngân sách (%d > %d tokens): giữ %d đoạn, lược bớt %d đoạn kèm thông báo minh bạch.",
+                    ctx_tokens,
+                    avail_ctx_budget,
+                    len(kept_citations),
+                    omitted_count,
+                )
+
         messages = AntiHallucinationPrompt.build_prompt_messages(
             question=query,
             documents=citation_dicts,
-            chat_history=history_dicts[-6:],  # Giới hạn 3 cặp hội thoại gần nhất
+            chat_history=active_history,
+        )
+        total_est_tokens = sum(_estimate_vn_tokens(m.get("content", "")) for m in messages)
+        logger.info(
+            "[RAG-TRACE][ContextAssembly] citations=%d | system_tokens=%d | history_tokens=%d | context_tokens=%d | total_prompt_tokens=%d",
+            len(citation_dicts),
+            sys_tokens,
+            hist_tokens,
+            ctx_tokens,
+            total_est_tokens,
         )
 
-        # 3. Gọi LLM thực tế (OpenAI-compatible API)
-        settings = self.settings
-        api_key = settings.OPENAI_API_KEY
-        base_url = getattr(settings, "OPENAI_BASE_URL", None)
-        llm_provider = settings.LLM_PROVIDER
+        # 3. Gọi LLM thực tế (OpenAI / Gemini / Ollama)
+        settings = get_settings()
+        self.settings = settings
+        llm_provider = (settings.LLM_PROVIDER or "mock").strip().lower()
+
+        api_key: Optional[str] = None
+        base_url: Optional[str] = None
+
+        if llm_provider == "ollama":
+            api_key = "ollama"
+            base_url = getattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434/v1")
+        elif llm_provider == "gemini":
+            api_key = settings.GOOGLE_API_KEY
+            base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        elif llm_provider != "mock":
+            api_key = settings.OPENAI_API_KEY
+            base_url = getattr(settings, "OPENAI_BASE_URL", None)
 
         if api_key and llm_provider != "mock":
             try:
@@ -211,7 +287,7 @@ class CleanRAGCore(BaseRAGCore):
                     model=settings.LLM_MODEL_NAME,
                     messages=messages,
                     temperature=settings.LLM_TEMPERATURE,
-                    max_tokens=1024,
+                    max_tokens=4096,
                     stream=True,
                 )
 
@@ -230,24 +306,57 @@ class CleanRAGCore(BaseRAGCore):
                 )
 
         # 4. Fallback: Mock response (khi không có API key hoặc LLM lỗi)
+        # Tổng hợp toàn bộ nội dung từ tất cả citations, bỏ trùng lặp
         from pathlib import Path
-        top_citations = citations[:3]
-        clean_sources = list({Path(c.source).name for c in top_citations})
+        clean_sources = list({Path(c.source).name for c in citations})
         sources_str = ", ".join(f"'{name}'" for name in clean_sources)
 
-        main_content = top_citations[0].snippet.strip()
+        # Dedup và phát hiện trường hợp trùng số Điều (nhiều mục khác chương/tiêu đề/tài liệu)
+        seen_snippets: set = set()
+        unique_blocks = []
+        distinct_sections: set = set()
+        is_ambiguous = any((getattr(c, "metadata", {}) or {}).get("ambiguous_article") for c in citations)
+
+        for c in citations:
+            c_meta = getattr(c, "metadata", {}) or {}
+            snippet_key = c.snippet.strip()[:100]
+            if snippet_key and snippet_key not in seen_snippets:
+                seen_snippets.add(snippet_key)
+                sec_key = (
+                    Path(str(c.source)).name,
+                    c_meta.get("chapter", ""),
+                    c_meta.get("article_title", ""),
+                )
+                distinct_sections.add(sec_key)
+                if is_ambiguous:
+                    header_parts = [p for p in [sec_key[0], sec_key[1], sec_key[2]] if p]
+                    unique_blocks.append(f"**[{' | '.join(header_parts)}]**\n{c.snippet.strip()}")
+                else:
+                    unique_blocks.append(c.snippet.strip())
+
+        combined_content = "\n\n---\n\n".join(unique_blocks) if is_ambiguous else "\n\n".join(unique_blocks)
+        ambiguous_note = (
+            "\n\n*Lưu ý: Hệ thống tìm thấy nhiều mục có cùng số Điều ở các chương/tài liệu khác nhau nên đã liệt kê tách biệt. "
+            "Vui lòng cho biết rõ tiêu đề Điều hoặc tên tài liệu bạn muốn tra cứu chi tiết.*"
+            if is_ambiguous or len(distinct_sections) > 1 and any((getattr(c, "metadata", {}) or {}).get("article_number") for c in citations)
+            else ""
+        )
 
         full_answer = (
             f"Dựa trên tài liệu nội bộ ({sources_str}), "
             f"câu trả lời cho câu hỏi '{query}' của bạn như sau:\n\n"
-            f"{main_content}\n\n"
+            f"{combined_content}"
+            f"{ambiguous_note}\n\n"
             f"*(Chi tiết căn cứ và số trang được trích xuất ở mục tài liệu tham khảo bên dưới)*"
         )
 
         words = full_answer.split(" ")
-        for idx, word in enumerate(words):
-            yield word + (" " if idx < len(words) - 1 else "")
-            await asyncio.sleep(0.02)
+        step = max(1, len(words) // 100)
+        for idx in range(0, len(words), step):
+            chunk_words = words[idx : idx + step]
+            suffix = " " if (idx + step) < len(words) else ""
+            yield " ".join(chunk_words) + suffix
+            await asyncio.sleep(0.01)
 
     async def generate_answer(
         self,

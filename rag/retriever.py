@@ -28,17 +28,75 @@ from rag.vector_store import ChromaVectorStoreManager
 logger = logging.getLogger("advanced_retriever")
 
 
+_ABBREVIATION_MAP: Dict[str, str] = {
+    "hdqt": "hội đồng quản trị",
+    "dhdcd": "đại hội đồng cổ đông",
+    "bks": "ban kiểm soát",
+    "tgd": "tổng giám đốc",
+    "ptgd": "phó tổng giám đốc",
+    "bdh": "ban điều hành",
+    "ktt": "kế toán trưởng",
+    "ctcp": "công ty cổ phần",
+    "ubcknn": "ủy ban chứng khoán nhà nước",
+}
+
+
 def _remove_accents(input_str: str) -> str:
-    """Loại bỏ dấu tiếng Việt để đối chiếu không dấu."""
-    nfkd = unicodedata.normalize("NFKD", input_str)
+    """Loại bỏ dấu tiếng Việt (bao gồm đ/Đ) để đối chiếu không dấu."""
+    s = input_str.replace("đ", "d").replace("Đ", "D")
+    nfkd = unicodedata.normalize("NFKD", s)
     return "".join(c for c in nfkd if not unicodedata.combining(c)).lower()
 
 
+def _expand_abbreviations(text: str) -> str:
+    """Mở rộng các từ viết tắt phổ biến trong văn bản quản trị doanh nghiệp."""
+    expanded_parts = [text]
+    unaccent_tokens = re.sub(r"[^\w\s]", " ", _remove_accents(text)).split()
+    for tok in unaccent_tokens:
+        if tok in _ABBREVIATION_MAP:
+            expanded_parts.append(_ABBREVIATION_MAP[tok])
+    return " ".join(expanded_parts)
+
+
 def _tokenize_text(text: str) -> List[str]:
-    """Tokenize văn bản, bổ sung cả từ gốc và từ không dấu phục vụ BM25."""
-    clean = re.sub(r"[^\w\s]", " ", text.lower())
+    """Tokenize văn bản, bổ sung từ không dấu và mở rộng viết tắt phục vụ BM25."""
+    expanded = _expand_abbreviations(text)
+    clean = re.sub(r"[^\w\s]", " ", expanded.lower())
     unaccent = _remove_accents(clean)
     return clean.split() + unaccent.split()
+
+
+def classify_query_intent(query: str) -> Dict[str, Any]:
+    """
+    Phân tích ý định truy vấn (Query Understanding), chuẩn hóa (Normalization)
+    và mở rộng truy vấn (Query Expansion).
+    """
+    q_clean = " ".join((query or "").strip().split())
+    q_unaccent = _remove_accents(q_clean)
+    expanded = _expand_abbreviations(q_clean)
+
+    has_structure = bool(
+        re.search(r"\b(?:dieu|khoan|chuong|muc|phan|diem)\s*(?:so)?\s*(?:[ivxlcdm]+|\d+|[a-z])\b", q_unaccent)
+    )
+    if any(k in q_unaccent for k in ("so sanh", "khac nhau", "giong nhau", "phan biet", "doi chieu")):
+        intent = "comparison"
+    elif any(k in q_unaccent for k in ("tom tat", "ngan gon", "khai quat", "tong quan", "rut gon")):
+        intent = "summary"
+    elif any(k in q_unaccent for k in ("giai thich", "la gi", "nghia la", "dinh nghia", "tai sao", "vi sao")):
+        intent = "explanation"
+    elif any(k in q_unaccent for k in ("tong hop", "tat ca tai lieu", "nhieu tai lieu", "liet ke tat ca")):
+        intent = "multi_doc_synthesis"
+    elif has_structure or any(k in q_unaccent for k in ("toan bo", "day du", "nguyen van", "chi tiet")):
+        intent = "full_content"
+    else:
+        intent = "specific_fact"
+
+    return {
+        "intent": intent,
+        "has_structure": has_structure,
+        "normalized_query": q_clean,
+        "expanded_query": expanded,
+    }
 
 
 def _cosine_similarity(v1: Any, v2: Any) -> float:
@@ -186,8 +244,51 @@ class AdvancedRetriever:
         l_mult = lambda_mult if lambda_mult is not None else self.settings.MMR_LAMBDA_MULT
         f_k = fetch_k or self.settings.MMR_FETCH_K
 
-        # 1. Tạo query embedding
-        query_embedding = self._embed_query(query)
+        q_info = classify_query_intent(query)
+        logger.info(
+            "[RAG-TRACE][QueryUnderstanding] query='%s' | intent=%s | has_structure=%s | expanded='%s'",
+            q_info["normalized_query"],
+            q_info["intent"],
+            q_info["has_structure"],
+            q_info["expanded_query"],
+        )
+
+        # 0. Nhận diện truy vấn có cấu trúc (Chương / Điều / Khoản) -> Ưu tiên Metadata Filtering chính xác
+        article_match = re.search(r"(?:điều|dieu)\s*(?:số|so)?\s*(\d+)\b", query, re.IGNORECASE)
+        clause_match = re.search(r"(?:khoản|khoan)\s*(?:số|so)?\s*(\d+)\b", query, re.IGNORECASE)
+        chapter_match = re.search(r"(?:chương|chuong|chưong)\s*([IVXLCDM]+|\d+)\b", query, re.IGNORECASE)
+
+        if article_match:
+            target_article = article_match.group(1)
+            target_clause = clause_match.group(1) if clause_match else None
+            structured_docs = self._retrieve_by_article_metadata(
+                target_article,
+                target_clause,
+                query=query,
+            )
+            if structured_docs:
+                logger.info(
+                    "Structured Retrieval (Điều %s%s): trả về %d chunks theo đúng thứ tự tài liệu.",
+                    target_article,
+                    f", Khoản {target_clause}" if target_clause else "",
+                    len(structured_docs),
+                )
+                return structured_docs
+
+        if chapter_match and not article_match:
+            target_chapter = chapter_match.group(1)
+            chapter_docs = self._retrieve_by_chapter_metadata(target_chapter)
+            if chapter_docs:
+                logger.info(
+                    "Structured Retrieval (Chương %s): trả về %d chunks.",
+                    target_chapter,
+                    len(chapter_docs),
+                )
+                return chapter_docs[: max(top_k, 10)]
+
+        # 1. Tạo query embedding (mở rộng viết tắt nhẹ để tăng độ phủ ngữ nghĩa)
+        expanded_query = q_info["expanded_query"]
+        query_embedding = self._embed_query(expanded_query)
 
         # 2. Lấy dữ liệu ứng viên từ ChromaDB hoặc In-Memory (kết hợp Dense + BM25 Keyword)
         candidate_docs, candidate_embeddings = self._get_candidates(
@@ -202,13 +303,12 @@ class AdvancedRetriever:
             return []
 
         # 3. Áp dụng chiến lược tìm kiếm
+        selected: List[Document] = []
         if clean_strategy in ("similarity", "hybrid"):
-            # Sắp xếp theo score giảm dần và lấy top_k
             ranked = sorted(candidate_docs, key=lambda d: d.metadata.get("score", 0.0), reverse=True)
-            return ranked[:top_k]
+            selected = ranked[:top_k]
 
         elif clean_strategy == "similarity_score_threshold":
-            # Lọc bỏ các kết quả có score < threshold
             filtered = [
                 d for d in candidate_docs
                 if d.metadata.get("score", 0.0) >= score_thresh
@@ -220,10 +320,9 @@ class AdvancedRetriever:
                 len(ranked[:top_k]),
                 len(candidate_docs),
             )
-            return ranked[:top_k]
+            selected = ranked[:top_k]
 
         elif clean_strategy == "mmr":
-            # Thực thi giải thuật Maximal Marginal Relevance
             selected = _maximal_marginal_relevance(
                 query_embedding=query_embedding,
                 doc_embeddings=candidate_embeddings,
@@ -232,9 +331,19 @@ class AdvancedRetriever:
                 lambda_mult=l_mult,
             )
             logger.info("Chiến lược MMR hoàn tất: chọn %d tài liệu đa dạng.", len(selected))
-            return selected
 
-        return []
+        # 4. Khử trùng lặp an toàn và mở rộng chunk anh em (Neighbor Expansion) khi một mục đa phần bị thiếu
+        deduped = self._deduplicate_retrieved_docs(selected)
+        expanded_docs = self._expand_semantic_neighbors(deduped, max_extra=2)
+        logger.info(
+            "[RAG-TRACE][Retrieval] strategy=%s | candidates=%d | selected=%d | after_neighbor_expansion=%d | ids=%s",
+            clean_strategy,
+            len(candidate_docs),
+            len(deduped),
+            len(expanded_docs),
+            [d.metadata.get("chunk_id") for d in expanded_docs],
+        )
+        return expanded_docs
 
     def _get_candidates(
         self,
@@ -312,28 +421,48 @@ class AdvancedRetriever:
                             bm25_scores = bm25.get_scores(query_tokens)
                             max_bm25 = float(max(bm25_scores)) if len(bm25_scores) > 0 and max(bm25_scores) > 0 else 1.0
 
-                            # 1. Kiểm tra truy vấn có chứa số hiệu Điều/Khoản cụ thể (ví dụ: 'điều 26', 'dieu 26')
-                            article_match = re.search(r"(?:điều|dieu|khoản|khoan|mục|muc)\s*(\d+)", query, re.IGNORECASE)
+                            # 1. Kiểm tra truy vấn có chứa số hiệu Điều/Khoản cụ thể (ví dụ: 'điều 26', 'dieu so 26')
+                            article_match = re.search(
+                                r"(?:điều|dieu|khoản|khoan|mục|muc)\s*(?:số|so)?\s*(\d+)",
+                                query,
+                                re.IGNORECASE,
+                            )
                             target_num = article_match.group(1) if article_match else None
-                            article_pattern = re.compile(rf"(?:Điều|Khoản|Mục)\s+{target_num}\b", re.IGNORECASE) if target_num else None
+                            article_pattern = (
+                                re.compile(rf"(?:Điều|Điêu|Khoản|Mục)\s+{target_num}\b", re.IGNORECASE)
+                                if target_num
+                                else None
+                            )
                             next_article_pattern = re.compile(r"(?:Điều|Điêu)\s+\d+\b", re.IGNORECASE)
 
-                            # Thu thập các chunk thuộc về cùng Điều khoản (Neighbor Chunk Expansion)
+                            # Thu thập các chunk thuộc về cùng Điều khoản (qua metadata article_number hoặc Neighbor Chunk Expansion)
                             article_chunk_indices = set()
-                            if target_num and article_pattern:
+                            if target_num:
                                 for j, raw_text in enumerate(all_docs_raw):
-                                    if article_pattern.search(raw_text):
+                                    j_meta_check = all_metas_raw[j] if j < len(all_metas_raw) and all_metas_raw[j] else {}
+                                    if str(j_meta_check.get("article_number", "")) == str(target_num):
+                                        article_chunk_indices.add(j)
+                                    elif article_pattern and article_pattern.search(raw_text):
                                         article_chunk_indices.add(j)
                                         # Nối tiếp các chunk lân cận cùng thuộc Điều khoản đó (tối đa 4 chunk)
                                         for offset in range(1, 5):
                                             nxt = j + offset
                                             if nxt < len(all_docs_raw):
                                                 nxt_text = all_docs_raw[nxt]
-                                                # Dừng lại nếu gặp Điều luật tiếp theo (ví dụ: Điêu 27)
                                                 nxt_match = next_article_pattern.search(nxt_text)
                                                 if nxt_match and not article_pattern.search(nxt_text):
                                                     break
                                                 article_chunk_indices.add(nxt)
+
+                            # Thu thập thứ hạng BM25 để tính RRF (Reciprocal Rank Fusion)
+                            bm25_order = sorted(range(len(all_docs_raw)), key=lambda idx: float(bm25_scores[idx]), reverse=True)
+                            bm25_ranks = {idx: rank + 1 for rank, idx in enumerate(bm25_order)}
+                            dense_ranks: Dict[str, int] = {}
+                            for d_rank, d_doc in enumerate(docs, start=1):
+                                d_cid = d_doc.metadata.get("chunk_id")
+                                if d_cid:
+                                    dense_ranks[d_cid] = d_rank
+                            rrf_k = 60
 
                             # Tìm các chunk chứa đích danh điều khoản hoặc có điểm BM25 cao
                             for j, raw_text in enumerate(all_docs_raw):
@@ -349,12 +478,10 @@ class AdvancedRetriever:
                                     j_meta["score"] = round(boosted_score, 4)
 
                                     if j_cid in doc_id_set:
-                                        # Cập nhật score của chunk đã có trong docs
                                         for d in docs:
                                             if d.metadata.get("chunk_id") == j_cid:
                                                 d.metadata["score"] = round(boosted_score, 4)
                                     else:
-                                        # Bổ sung chunk này vào danh sách
                                         docs.append(Document(page_content=raw_text, metadata=j_meta))
                                         doc_id_set.add(j_cid)
                                         if all_embs_raw is not None and j < len(all_embs_raw):
@@ -362,16 +489,22 @@ class AdvancedRetriever:
                                         else:
                                             embeddings.append(list(self.vector_store_manager.embedding_function(raw_text)))
 
-                                # Nếu là chiến lược hybrid, kết hợp điểm dense + điểm BM25
+                                # Nếu là chiến lược hybrid, kết hợp RRF + điểm dense + điểm BM25
                                 elif strategy == "hybrid":
+                                    b_rank = bm25_ranks.get(j, len(all_docs_raw) + 1)
                                     if j_cid in doc_id_set:
+                                        d_rank = dense_ranks.get(j_cid, len(docs) + 1)
+                                        rrf_score = (1.0 / (rrf_k + d_rank)) + (1.0 / (rrf_k + b_rank))
+                                        rrf_norm = min(1.0, rrf_score * (rrf_k / 2.0))
                                         for d in docs:
                                             if d.metadata.get("chunk_id") == j_cid:
                                                 dense_sc = d.metadata.get("score", 0.5)
-                                                d.metadata["score"] = round(0.55 * dense_sc + 0.45 * norm_bm25, 4)
-                                    elif norm_bm25 >= 0.70:
-                                        # Thêm top kết quả BM25 xuất sắc nếu vector search bỏ sót
-                                        j_meta["score"] = round(0.45 * norm_bm25, 4)
+                                                blended = 0.45 * dense_sc + 0.35 * norm_bm25 + 0.20 * rrf_norm
+                                                d.metadata["score"] = round(blended, 4)
+                                    elif norm_bm25 >= 0.55 or b_rank <= 5:
+                                        rrf_score = 1.0 / (rrf_k + b_rank)
+                                        rrf_norm = min(1.0, rrf_score * rrf_k)
+                                        j_meta["score"] = round(0.55 * norm_bm25 + 0.25 * rrf_norm, 4)
                                         docs.append(Document(page_content=raw_text, metadata=j_meta))
                                         doc_id_set.add(j_cid)
                                         if all_embs_raw is not None and j < len(all_embs_raw):
@@ -412,3 +545,251 @@ class AdvancedRetriever:
         combined = combined[:fetch_limit]
 
         return [c[0] for c in combined], [c[1] for c in combined]
+
+    def _retrieve_by_article_metadata(
+        self,
+        article_number: str,
+        clause_number: Optional[str] = None,
+        query: str = "",
+    ) -> List[Document]:
+        """
+        Truy xuất các chunks thuộc Điều luật (qua metadata `article_number`,
+        hoặc fallback regex tiêu đề `Điều N.` cho dữ liệu cũ):
+        - Phân biệt các mục trùng số Điều nhưng khác tài liệu, Chương hoặc Tiêu đề Điều.
+        - Nếu người dùng cung cấp thêm tiêu đề/từ khóa (vd: "Điều 2 Giải thích thuật ngữ"),
+          ưu tiên lọc đúng mục khớp tiêu đề đó.
+        - Nếu chỉ hỏi "Điều X" và có nhiều mục trùng số Điều, trả về tách biệt tất cả các mục
+          và gắn cờ `ambiguous_article=True` để LLM liệt kê rõ ràng, không tự ý gộp.
+        """
+        matched_docs: List[Document] = []
+        seen_ids = set()
+        title_re = re.compile(rf"^\s*(?:\[[^\]]*\]\s*)?(?:Điều|Điêu)\s+{re.escape(article_number)}[\.:]", re.IGNORECASE)
+
+        if self.vector_store_manager.is_native_chroma:
+            try:
+                col = self.vector_store_manager.get_collection()
+                if col is not None:
+                    res = col.get(
+                        where={"article_number": str(article_number)},
+                        include=["documents", "metadatas"],
+                    )
+                    ids = res.get("ids") or []
+                    texts = res.get("documents") or []
+                    metas = res.get("metadatas") or []
+
+                    # Fallback nếu dữ liệu cũ chưa có metadata article_number
+                    if not texts:
+                        all_res = col.get(include=["documents", "metadatas"])
+                        all_ids = all_res.get("ids") or []
+                        all_texts = all_res.get("documents") or []
+                        all_metas = all_res.get("metadatas") or []
+                        for cid, txt, m in zip(all_ids, all_texts, all_metas):
+                            if title_re.search(txt or ""):
+                                ids.append(cid)
+                                texts.append(txt)
+                                metas.append(m)
+
+                    for cid, txt, m in zip(ids, texts, metas):
+                        meta = dict(m or {})
+                        doc_cid = meta.get("chunk_id") or cid
+                        if doc_cid in seen_ids:
+                            continue
+                        seen_ids.add(doc_cid)
+                        meta["score"] = 1.0
+                        matched_docs.append(Document(page_content=txt, metadata=meta))
+            except Exception as e:
+                logger.warning("Lỗi metadata lookup Điều %s: %s", article_number, e)
+        else:
+            for cid, doc in self.vector_store_manager._in_memory_docs.items():
+                meta = dict(doc.metadata or {})
+                if str(meta.get("article_number", "")) == str(article_number) or title_re.search(doc.page_content):
+                    doc_cid = meta.get("chunk_id") or cid
+                    if doc_cid in seen_ids:
+                        continue
+                    seen_ids.add(doc_cid)
+                    meta["score"] = 1.0
+                    matched_docs.append(Document(page_content=doc.page_content, metadata=meta))
+
+        if not matched_docs:
+            return []
+
+        # Nhóm các chunks theo từng Điều cụ thể (tài liệu + chương + tiêu đề + parent_id nếu có)
+        from pathlib import Path
+        groups: Dict[Tuple[str, str, str], List[Document]] = {}
+        for d in matched_docs:
+            m = d.metadata
+            fname = str(m.get("file_name") or (Path(str(m.get("source", ""))).name if m.get("source") else "unknown"))
+            chap = str(m.get("chapter") or "")
+            art_title = str(m.get("article_title") or "")
+            g_key = (fname, chap, art_title)
+            groups.setdefault(g_key, []).append(d)
+
+        # Sắp xếp chunks trong từng nhóm theo đúng thứ tự tài liệu
+        for g_docs in groups.values():
+            g_docs.sort(key=lambda d: (int(d.metadata.get("chunk_index", 0)), str(d.metadata.get("chunk_id", ""))))
+
+        # Nếu có nhiều mục cùng số Điều (trùng số Điều trong 1 file hoặc nhiều file)
+        selected_groups: List[Tuple[Tuple[str, str, str], List[Document]]] = sorted(
+            groups.items(),
+            key=lambda item: (item[0][0], int(item[1][0].metadata.get("chunk_index", 0))),
+        )
+
+        if len(selected_groups) > 1 and query.strip():
+            # Tách phần gợi ý tiêu đề/chương từ truy vấn (loại bỏ "Điều số X", "Khoản Y", từ nối)
+            cleaned_q = re.sub(r"(?:điều|dieu)\s*(?:số|so)?\s*\d+", " ", query, flags=re.IGNORECASE)
+            cleaned_q = re.sub(r"(?:khoản|khoan)\s*(?:số|so)?\s*\d+", " ", cleaned_q, flags=re.IGNORECASE)
+            stopwords = {
+                "la", "gi", "ve", "noi", "dung", "cua", "trong", "cho", "toi",
+                "biet", "hay", "xem", "co", "nhung", "nao", "quy", "dinh", "chi", "tiet",
+                "o", "tai", "muc", "phan", "the", "nao", "nhu", "sau", "day",
+            }
+            hint_tokens = [
+                tok for tok in re.sub(r"[^\w\s]", " ", _remove_accents(cleaned_q)).split()
+                if tok not in stopwords and len(tok) > 1
+            ]
+            hint_phrase = " ".join(hint_tokens)
+
+            if hint_tokens:
+                scored_groups: List[Tuple[float, Tuple[str, str, str], List[Document]]] = []
+                for g_key, g_docs in selected_groups:
+                    fname, chap, art_title = g_key
+                    target_text = _remove_accents(f"{art_title} {chap} {fname}")
+                    target_tokens = set(re.sub(r"[^\w\s]", " ", target_text).split())
+                    overlap = sum(1 for t in hint_tokens if t in target_tokens)
+                    phrase_bonus = 2.0 if (hint_phrase and len(hint_phrase) >= 4 and hint_phrase in target_text) else 0.0
+                    match_score = overlap + phrase_bonus
+                    scored_groups.append((match_score, g_key, g_docs))
+
+                max_match = max(s[0] for s in scored_groups)
+                if max_match > 0:
+                    # Chỉ giữ lại nhóm khớp tiêu đề/chương tốt nhất
+                    selected_groups = [(g_key, g_docs) for sc, g_key, g_docs in scored_groups if sc == max_match]
+
+        is_ambiguous = len(selected_groups) > 1
+        ordered_docs: List[Document] = []
+        for g_key, g_docs in selected_groups:
+            for d in g_docs:
+                if is_ambiguous:
+                    d.metadata["ambiguous_article"] = True
+                    d.metadata["ambiguous_group_count"] = len(selected_groups)
+                ordered_docs.append(d)
+
+        # Nếu người dùng hỏi đích danh Khoản X trong Điều Y (và không mơ hồ), đưa chunk chứa Khoản X lên đầu
+        if clause_number and not is_ambiguous:
+            clause_re = re.compile(rf"^\s*{re.escape(clause_number)}\.\s+", re.MULTILINE)
+            prioritized = [d for d in ordered_docs if clause_re.search(d.page_content)]
+            if prioritized:
+                others = [d for d in ordered_docs if d not in prioritized]
+                for d in prioritized:
+                    d.metadata["score"] = 1.0
+                for d in others:
+                    d.metadata["score"] = 0.85
+                return prioritized + others
+
+        return ordered_docs
+
+    def _retrieve_by_chapter_metadata(self, chapter_num: str) -> List[Document]:
+        """Truy xuất các chunks thuộc Chương X theo đúng thứ tự tài liệu."""
+        chap_re = re.compile(rf"^(?:Chương|Chưong)\s+{re.escape(chapter_num)}\b", re.IGNORECASE)
+        matched_docs: List[Document] = []
+        seen_ids = set()
+
+        items: List[Tuple[str, str, Dict[str, Any]]] = []
+        if self.vector_store_manager.is_native_chroma:
+            try:
+                col = self.vector_store_manager.get_collection()
+                if col is not None:
+                    all_res = col.get(include=["documents", "metadatas"])
+                    for cid, txt, m in zip(
+                        all_res.get("ids") or [],
+                        all_res.get("documents") or [],
+                        all_res.get("metadatas") or [],
+                    ):
+                        items.append((cid, txt, dict(m or {})))
+            except Exception as e:
+                logger.warning("Lỗi metadata lookup Chương %s: %s", chapter_num, e)
+        else:
+            for cid, doc in self.vector_store_manager._in_memory_docs.items():
+                items.append((cid, doc.page_content, dict(doc.metadata or {})))
+
+        for cid, txt, meta in items:
+            chap_meta = str(meta.get("chapter", ""))
+            if chap_re.search(chap_meta) or chap_re.search(txt):
+                doc_cid = meta.get("chunk_id") or cid
+                if doc_cid in seen_ids:
+                    continue
+                seen_ids.add(doc_cid)
+                meta["score"] = 0.98
+                matched_docs.append(Document(page_content=txt, metadata=meta))
+
+        matched_docs.sort(key=lambda d: (int(d.metadata.get("chunk_index", 0)), str(d.metadata.get("chunk_id", ""))))
+        return matched_docs
+
+    @staticmethod
+    def _deduplicate_retrieved_docs(docs: List[Document]) -> List[Document]:
+        """
+        Khử trùng lặp theo chunk_id hoặc nội dung trùng trong CÙNG ngữ cảnh (cùng file, chương, điều).
+        Không loại bỏ những đoạn trùng câu chữ nhưng thuộc các tài liệu/chương/điều khác nhau.
+        """
+        result: List[Document] = []
+        seen_keys: set = set()
+        for d in docs:
+            m = d.metadata or {}
+            cid = m.get("chunk_id")
+            ctx_sig = (
+                m.get("file_name") or m.get("source") or "",
+                m.get("chapter") or "",
+                m.get("article_number") or "",
+                m.get("heading") or "",
+                d.page_content.strip(),
+            )
+            key = str(cid) if cid else ctx_sig
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            result.append(d)
+        return result
+
+    def _expand_semantic_neighbors(self, selected_docs: List[Document], max_extra: int = 2) -> List[Document]:
+        """
+        Mở rộng có kiểm soát các chunk liền kề cùng một đơn vị nội dung (parent_id hoặc (Phần X/Y))
+        khi chunk được chọn có điểm liên quan cao (>= 0.65) và bị chia làm nhiều phần.
+        """
+        if not selected_docs or max_extra <= 0:
+            return selected_docs
+
+        existing_ids = {str(d.metadata.get("chunk_id")) for d in selected_docs if d.metadata.get("chunk_id")}
+        extra_docs: List[Document] = []
+
+        for d in selected_docs:
+            if len(extra_docs) >= max_extra:
+                break
+            m = d.metadata or {}
+            score = float(m.get("score", 0.0))
+            if score < 0.65:
+                continue
+            is_multipart = "(Phần " in d.page_content
+            parent_id = m.get("parent_id")
+            if not is_multipart and not parent_id:
+                continue
+
+            # Tìm các chunk anh em có cùng parent_id (hoặc cùng file + article_number + chapter)
+            if self.vector_store_manager.is_native_chroma and parent_id and ("_dieu_" in str(parent_id) or "_sec_" in str(parent_id)):
+                try:
+                    col = self.vector_store_manager.get_collection()
+                    if col is not None:
+                        res = col.get(where={"parent_id": str(parent_id)}, include=["documents", "metadatas"])
+                        for cid, txt, sib_m in zip(res.get("ids") or [], res.get("documents") or [], res.get("metadatas") or []):
+                            sib_meta = dict(sib_m or {})
+                            sib_cid = str(sib_meta.get("chunk_id") or cid)
+                            if sib_cid not in existing_ids and len(extra_docs) < max_extra:
+                                existing_ids.add(sib_cid)
+                                sib_meta["score"] = round(max(0.5, score - 0.05), 4)
+                                sib_meta["neighbor_expanded"] = True
+                                extra_docs.append(Document(page_content=txt, metadata=sib_meta))
+                except Exception:
+                    pass
+
+        if extra_docs:
+            logger.info("[RAG-TRACE][NeighborExpansion] Đã bổ sung %d chunk anh em để hoàn thiện ngữ cảnh.", len(extra_docs))
+        return selected_docs + extra_docs

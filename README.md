@@ -15,13 +15,15 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
                                     +-----------------------+-----------------------+
                                                             |
                                                             | HTTP REST / SSE (EventSource)
+                                                          
                                                             v
 +-----------------------------------------------------------------------------------------------------------------------+
 | FastAPI API Layer (server.py / main.py / api/)                                                                        |
 |                                                                                                                       |
 |  [POST /api/v1/chat/stream]     [POST /api/v1/documents/upload]     [POST /api/v1/cv/screen] (Batch)                 |
 |  [POST /api/v1/chat]            [GET /api/v1/documents/stats]       [POST /api/v1/cv/screen-text]                    |
-|  [GET /api/v1/sessions]         [POST /api/v1/documents/reset]      [GET /api/v1/cv/sample-criteria]                 |
+|  [GET /api/v1/sessions]         [GET/DELETE /api/v1/documents/chunks] [GET /api/v1/cv/sample-criteria]               |
+|  [GET/POST /api/v1/llm/config]  [POST /api/v1/documents/reset]                                                       |
 |               |                                |                                   |                                  |
 +---------------|--------------------------------|-----------------------------------|----------------------------------+
                 |                                |                                   |
@@ -124,10 +126,11 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ## 🌟 Các Tính năng Nổi bật
 
 ### 1. Phân hệ Hỏi - Đáp Tri thức Nội bộ (RAG Engine)
-- **Ingestion Pipeline chống nạp trùng lặp**: Tự động băm mã SHA-256, kiểm tra deduplication và sinh mã Chunk ID tiền định trước khi lưu vào ChromaDB.
+- **Ingestion Pipeline chống nạp trùng lặp & Structural Chunking**: Tự động băm mã SHA-256, chuẩn hóa số trang 1-based, ghép trang liên tục cho văn bản Quy chế (`Chương` / `Điều` / `Khoản`) và chia tách theo ranh giới Khoản với `0 overlap` để tránh lặp nội dung, đồng thời lưu metadata `chapter`, `article_number`, `article_title`, `page_start`, `page_end`.
 - **Multilingual Embedding (Tiếng Việt)**: Sử dụng `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` cho độ chính xác ngữ nghĩa vượt trội.
-- **Hybrid Search & Mở rộng ngữ cảnh Điều luật**: Kết hợp Dense Vector + BM25 Okapi cùng cơ chế tự động ghép nối các Điều luật liền kề khi tra cứu văn bản quy định.
-- **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp; từ chối lịch sự và trung thực nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations**) minh bạch.
+- **Structured Metadata Retrieval & Hybrid Search**: Tự động nhận diện truy vấn cấu trúc (`Chương`, `Điều`, `Khoản` — ví dụ `"Điều số 2"`, `"Khoản 10 Điều 2"`) để lọc chính xác theo `article_number` / `chapter`, kết hợp Dense Vector + BM25 Okapi cho các câu hỏi ngữ nghĩa.
+- **Quản lý Vector Chunks & Chọn Model AI trên Giao diện**: Hỗ trợ xem danh sách tệp/chunks, xóa chunks theo từng tệp hoặc từng chunk cụ thể, và chuyển đổi linh hoạt Model AI từ `.env` (`openai`, `gemini`, `mock`) hoặc **Ollama Local** ngay trên thanh sidebar Streamlit.
+- **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp, giữ nguyên số Điều/Khoản/Điểm gốc; từ chối lịch sự nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations**) minh bạch.
 - **Streaming SSE**: Đẩy từng token chữ cái ra client mượt mà như ChatGPT qua giao thức Server-Sent Events.
 
 ### 2. Phân hệ Sàng lọc CV Tuyển dụng (CV Screening Core)
@@ -246,9 +249,29 @@ curl -N -X POST "http://localhost:8000/api/v1/chat/stream" \
   }'
 ```
 
-### 6. Xem Thống kê Vector Store (`GET /api/v1/documents/stats`)
+### 6. Xem Thống kê & Quản lý Chunks Vector Store (`GET /api/v1/documents/stats`, `GET/DELETE /api/v1/documents/chunks`)
 ```bash
+# Xem thống kê tổng quan
 curl http://localhost:8000/api/v1/documents/stats
+
+# Liệt kê danh sách tệp và chunks đang lưu
+curl http://localhost:8000/api/v1/documents/chunks
+
+# Xóa toàn bộ chunks của một tệp cụ thể
+curl -X DELETE "http://localhost:8000/api/v1/documents/chunks" \
+  -H "Content-Type: application/json" \
+  -d '{"file_name": "Du thao quy che noi bo quan tri.pdf"}'
+```
+
+### 7. Xem & Chuyển đổi Model AI (.env & Ollama) (`GET/POST /api/v1/llm/config`)
+```bash
+# Xem model đang dùng và danh sách model Ollama đã tải
+curl http://localhost:8000/api/v1/llm/config
+
+# Chuyển sang model Ollama local và lưu vào .env
+curl -X POST "http://localhost:8000/api/v1/llm/config" \
+  -H "Content-Type: application/json" \
+  -d '{"llm_provider": "ollama", "llm_model_name": "qwen2.5:latest", "save_to_env": true}'
 ```
 
 ---
@@ -269,8 +292,11 @@ Tất cả các tham số có thể điều chỉnh linh hoạt trong tệp [.en
 | `DEFAULT_TOP_K` | `4` | Số lượng tài liệu trích xuất mặc định (trên UI là 6) |
 | `DEFAULT_SCORE_THRESHOLD` | `0.5` | Ngưỡng điểm tương đồng tối thiểu |
 | `MMR_LAMBDA_MULT` | `0.7` | Hệ số cân bằng giữa Relevance và Diversity của MMR |
-| `LLM_PROVIDER` | `openai` | Nhà cung cấp LLM (`openai`, `gemini`, hoặc `mock`) |
+| `LLM_PROVIDER` | `openai` | Nhà cung cấp LLM (`openai`, `gemini`, `ollama`, hoặc `mock`) |
 | `LLM_MODEL_NAME` | `google/gemini-2.5-flash` | Tên mô hình ngôn ngữ lớn sinh câu trả lời |
 | `LLM_TEMPERATURE` | `0.0` | Độ sáng tạo (0.0 chống ảo giác tối đa) |
 | `OPENAI_API_KEY` | *(Khóa API)* | API key truy cập LLM |
 | `OPENAI_BASE_URL` | `https://openrouter.ai/api/v1` | Endpoint API tương thích OpenAI |
+| `GOOGLE_API_KEY` | *(Khóa API)* | API key Google Gemini |
+| `OLLAMA_HOST` | `http://localhost:11434` | Địa chỉ server Ollama để quét model đã tải |
+| `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Endpoint OpenAI-compatible của Ollama |

@@ -50,9 +50,12 @@ Nhiệm vụ duy nhất của bạn là trả lời các câu hỏi của nhân 
    - Luôn duy trì phong cách giao tiếp trang nhã, trung lập, súc tích và chuyên nghiệp bằng Tiếng Việt.
 
 5. ĐỊNH DẠNG VÀ BIÊN TẬP HOÀN CHỈNH (PROFESSIONAL SYNTHESIS):
-   - Trình bày câu trả lời hoàn chỉnh, mạch lạc, có cấu trúc rõ ràng bằng Markdown (dùng danh sách gạch đầu dòng, in đậm các tiêu đề và ý chính).
-   - Tuyệt đối không sao chép máy móc các ký hiệu đầu dòng cụt hoặc số thứ tự rời rạc từ văn bản trích xuất thô. Hãy tổng hợp thành các đoạn văn trọn ý, tự nhiên.
-   - Khi câu hỏi yêu cầu "nội dung Điều X", hãy trình bày đầy đủ các phần, khoản, tiêu chuẩn và điều kiện quy định trong điều khoản đó.
+   - Trình bày câu trả lời hoàn chỉnh, mạch lạc, có cấu trúc rõ ràng bằng Markdown.
+   - GIỮ NGUYÊN CHÍNH XÁC số Chương, số Điều, số Khoản và Điểm (a, b, c...) như trong tài liệu gốc; TUYỆT ĐỐI KHÔNG tự ý đánh số lại các khoản (ví dụ: khoản 10 phải giữ nguyên là 10, không đổi thành 3).
+   - Nếu câu hỏi yêu cầu toàn bộ nội dung một Điều (ví dụ "Điều X", "Điều số X"), phải tổng hợp ĐẦY ĐỦ tất cả các phần/khoản có trong ngữ cảnh theo đúng thứ tự từ đầu đến cuối, loại bỏ phần lặp nếu có, và KHÔNG đưa nội dung của Điều khác vào.
+   - XỬ LÝ TRÙNG SỐ ĐIỀU / TRUY VẤN MƠ HỒ: Nếu trong ngữ cảnh có NHIỀU MỤC khác nhau cùng mang số Điều đó (khác tên tài liệu, khác Chương hoặc khác tiêu đề Điều), TUYỆT ĐỐI KHÔNG gộp nội dung chúng lại thành một điều duy nhất. Phải liệt kê tách biệt từng mục (ghi rõ Tên tài liệu, Chương, Tiêu đề Điều, nội dung từng mục) và đề nghị người dùng chọn rõ tiêu đề/chương/tài liệu nếu muốn đi sâu vào một mục cụ thể.
+   - Phân biệt rõ "Điều X" với "Khoản X" của một Điều khác.
+   - Nếu ngữ cảnh không đủ để trả lời đầy đủ, phải thông báo rõ phần nào không tìm thấy trong tài liệu.
 ---
 """
 
@@ -64,7 +67,7 @@ USER_QUERY_TEMPLATE = """Dưới đây là các đoạn thông tin nội bộ đ
 [CÂU HỎI CỦA NHÂN VIÊN]
 {question}
 
-Hãy đưa ra câu trả lời chính xác, mạch lạc kèm trích dẫn nguồn theo đúng các nguyên tắc trên:"""
+Hãy tổng hợp và trả lời trực tiếp, đầy đủ, mạch lạc bằng Tiếng Việt (không sao chép nguyên văn tiêu đề khung đoạn trích), kèm trích dẫn nguồn theo đúng các nguyên tắc trên:"""
 
 
 class AntiHallucinationPrompt:
@@ -78,49 +81,170 @@ class AntiHallucinationPrompt:
         """Trả về nội dung System Prompt nghiêm ngặt."""
         return ANTI_HALLUCINATION_SYSTEM_PROMPT.strip()
 
+    @staticmethod
+    def _stitch_consecutive_overlap(prev_text: str, curr_text: str, min_overlap: int = 20, max_overlap: int = 350) -> str:
+        """
+        Loại bỏ đoạn văn bản gối đầu (chunk overlap) bị lặp lại giữa cuối chunk trước và đầu chunk sau.
+        """
+        if not prev_text or not curr_text:
+            return curr_text
+        limit = min(len(prev_text), len(curr_text), max_overlap)
+        for size in range(limit, min_overlap - 1, -1):
+            if prev_text.endswith(curr_text[:size]):
+                trimmed = curr_text[size:].lstrip()
+                return trimmed if trimmed else curr_text
+        return curr_text
+
+    @staticmethod
+    def detect_query_intent(question: str) -> str:
+        """Nhận diện ý định câu hỏi để điều chỉnh phong cách tổng hợp câu trả lời."""
+        q_low = (question or "").lower()
+        if any(k in q_low for k in ("so sánh", "so sanh", "khác nhau", "khac nhau", "phân biệt", "phan biet")):
+            return "comparison"
+        if any(k in q_low for k in ("tóm tắt", "tom tat", "ngắn gọn", "ngan gon", "tổng quan", "tong quan")):
+            return "summary"
+        if any(k in q_low for k in ("giải thích", "giai thich", "là gì", "la gi", "định nghĩa", "dinh nghia")):
+            return "explanation"
+        if any(k in q_low for k in ("tổng hợp", "tong hop", "các tài liệu", "nhiều nguồn")):
+            return "multi_doc_synthesis"
+        if any(k in q_low for k in ("toàn bộ", "toan bo", "đầy đủ", "day du", "điều ", "dieu ", "chương ", "chuong ")):
+            return "full_content"
+        return "specific_fact"
+
+    @classmethod
+    def get_intent_instruction(cls, question: str) -> str:
+        intent = cls.detect_query_intent(question)
+        mapping = {
+            "full_content": "Người dùng yêu cầu xem đầy đủ nội dung quy định/điều khoản: Hãy trình bày ĐẦY ĐỦ tất cả các khoản, điểm, mục có trong ngữ cảnh theo đúng thứ tự, KHÔNG tự ý rút gọn hay cắt bớt.",
+            "summary": "Người dùng yêu cầu tóm tắt: Hãy tổng hợp ngắn gọn, súc tích các ý chính cốt lõi nhất từ ngữ cảnh kèm trích dẫn nguồn.",
+            "explanation": "Người dùng yêu cầu giải thích/định nghĩa: Hãy nêu rõ định nghĩa chuẩn xác trong tài liệu và làm rõ các quy định liên quan dựa trên ngữ cảnh.",
+            "comparison": "Người dùng yêu cầu so sánh/phân biệt: Hãy đối chiếu rõ điểm giống và khác nhau giữa các mục/quy định dựa trên ngữ cảnh (ưu tiên trình bày dạng danh sách hoặc bảng đối chiếu).",
+            "multi_doc_synthesis": "Người dùng yêu cầu tổng hợp từ nhiều phần/tài liệu: Hãy phân nhóm rõ thông tin theo từng tài liệu hoặc từng mục, ghi rõ nguồn của từng phần.",
+            "specific_fact": "Người dùng hỏi thông tin cụ thể: Hãy trả lời trực diện, chính xác vào câu hỏi kèm trích dẫn nguồn và trang cụ thể.",
+        }
+        return mapping.get(intent, mapping["specific_fact"])
+
     @classmethod
     def format_context(cls, documents: List[Any]) -> str:
         """
-        Định dạng danh sách Document hoặc SourceCitation thành chuỗi ngữ cảnh rõ ràng
-        kèm nhãn nguồn (Source) và trang (Page) để LLM trích dẫn.
+        Định dạng danh sách Document hoặc SourceCitation thành chuỗi ngữ cảnh rõ ràng:
+        - Loại bỏ trùng lặp theo chunk_id hoặc nội dung.
+        - Sắp xếp theo thứ tự xuất hiện trong tài liệu (chunk_index) nếu có.
+        - Kèm nhãn nguồn (Source) và trang (Page) để LLM trích dẫn.
         """
         if not documents:
             return "Không tìm thấy tài liệu phù hợp nào trong Vector Database."
 
         from pathlib import Path
 
-        context_blocks = []
-        for idx, doc in enumerate(documents, start=1):
+        parsed_items: List[Dict[str, Any]] = []
+        seen_keys: set = set()
+
+        for orig_idx, doc in enumerate(documents):
+            chunk_id: Optional[str] = None
+            chunk_index: Optional[int] = None
+
             if hasattr(doc, "page_content") and hasattr(doc, "metadata"):
-                # LangChain Document
                 meta = doc.metadata or {}
                 source = meta.get("file_name") or meta.get("source") or "Tài liệu nội bộ"
                 page = meta.get("page") or meta.get("chunk_index", 1)
+                chunk_id = meta.get("chunk_id")
+                chunk_index = meta.get("chunk_index")
+                chapter = meta.get("chapter") or ""
+                article_title = meta.get("article_title") or ""
                 content = doc.page_content.strip()
             elif isinstance(doc, dict):
-                # Dict / SourceCitation
                 source = doc.get("source") or doc.get("file_name") or "Tài liệu nội bộ"
                 page = doc.get("page", 1)
+                chunk_id = doc.get("chunk_id")
+                chunk_index = doc.get("chunk_index")
+                chapter = doc.get("chapter") or ""
+                article_title = doc.get("article_title") or ""
                 content = (doc.get("snippet") or doc.get("content") or "").strip()
             elif hasattr(doc, "snippet") and hasattr(doc, "source"):
-                # SourceCitation object
                 source = doc.source
                 page = getattr(doc, "page", 1)
+                chunk_id = getattr(doc, "chunk_id", None)
+                chunk_index = getattr(doc, "chunk_index", None)
+                chapter = getattr(doc, "chapter", "") or ""
+                article_title = getattr(doc, "article_title", "") or ""
                 content = doc.snippet.strip()
             else:
                 source = "Tài liệu nội bộ"
                 page = 1
+                chapter = ""
+                article_title = ""
                 content = str(doc).strip()
 
-            clean_source_name = Path(str(source)).name if ("/" in str(source) or "\\" in str(source)) else str(source)
+            if not content:
+                continue
 
+            dedup_key = str(chunk_id) if chunk_id else f"{source}::{content[:120]}"
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+
+            clean_source_name = Path(str(source)).name if ("/" in str(source) or "\\" in str(source)) else str(source)
+            sort_idx = int(chunk_index) if isinstance(chunk_index, (int, float)) or (isinstance(chunk_index, str) and chunk_index.isdigit()) else (10_000_000 + orig_idx)
+
+            parsed_items.append({
+                "source": clean_source_name,
+                "page": page,
+                "chapter": chapter,
+                "article_title": article_title,
+                "content": content,
+                "sort_idx": sort_idx,
+            })
+
+        if not parsed_items:
+            return "Không tìm thấy tài liệu phù hợp nào trong Vector Database."
+
+        parsed_items.sort(key=lambda item: (item["source"], item["sort_idx"]))
+
+        # Khử phần overlap bị lặp giữa 2 chunks liên tiếp của cùng một tài liệu và kiểm tra độ đầy đủ của mục đa phần
+        import re
+        part_re = re.compile(r"\(Phần\s+(\d+)/(\d+)\)")
+        multipart_tracker: Dict[str, Tuple[int, set]] = {}
+
+        for i, item in enumerate(parsed_items):
+            if i > 0:
+                prev = parsed_items[i - 1]
+                if prev["source"] == item["source"] and item["sort_idx"] == prev["sort_idx"] + 1:
+                    item["content"] = cls._stitch_consecutive_overlap(prev["content"], item["content"])
+
+            m_part = part_re.search(item["content"])
+            if m_part:
+                part_no, total_parts = int(m_part.group(1)), int(m_part.group(2))
+                sec_id = f"{item['source']}::{item['chapter']}::{item['article_title']}"
+                _, seen_parts = multipart_tracker.get(sec_id, (total_parts, set()))
+                seen_parts.add(part_no)
+                multipart_tracker[sec_id] = (total_parts, seen_parts)
+
+        context_blocks = []
+        for idx, item in enumerate(parsed_items, start=1):
+            struct_parts = [p for p in [item["chapter"], item["article_title"]] if p]
+            struct_line = f"Cấu trúc: {' | '.join(struct_parts)}\n" if struct_parts else ""
             block = (
                 f"--- [Đoạn trích {idx}] ---\n"
-                f"Tên tệp: {clean_source_name}\n"
-                f"Trang/Phần: {page}\n"
-                f"Nội dung: {content}"
+                f"Tên tệp: {item['source']}\n"
+                f"{struct_line}"
+                f"Trang/Phần: {item['page']}\n"
+                f"Nội dung: {item['content']}"
             )
             context_blocks.append(block)
+
+        # Kiểm tra nếu có mục đa phần bị thiếu phần nào trong ngữ cảnh
+        missing_warnings = []
+        for sec_id, (tot_p, seen_p) in multipart_tracker.items():
+            missing = [str(p) for p in range(1, tot_p + 1) if p not in seen_p]
+            if missing:
+                clean_sec = sec_id.replace("::", " | ").strip(" |")
+                missing_warnings.append(
+                    f"[LƯU Ý ĐỘ ĐẦY ĐỦ NGỮ CẢNH: Mục '{clean_sec}' có {tot_p} phần nhưng ngữ cảnh hiện tại chưa có Phần {', '.join(missing)}. Hãy thông báo rõ cho người dùng biết phần này chưa có trong đoạn trích.]"
+                )
+
+        if missing_warnings:
+            context_blocks.append("\n".join(missing_warnings))
 
         return "\n\n".join(context_blocks)
 
@@ -135,9 +259,10 @@ class AntiHallucinationPrompt:
         Xây dựng danh sách tin nhắn chuẩn OpenAI / LangChain Messages format.
         """
         formatted_context = cls.format_context(documents)
+        intent_guide = cls.get_intent_instruction(question)
         user_content = USER_QUERY_TEMPLATE.format(
             context=formatted_context,
-            question=question,
+            question=f"{question}\n\n[HƯỚNG DẪN TRẢ LỜI THEO Ý ĐỊNH]: {intent_guide}",
         )
 
         messages = [

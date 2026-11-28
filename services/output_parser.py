@@ -18,6 +18,7 @@ class SourceCitation(BaseModel):
     score: Optional[float] = Field(default=None, description="Điểm tương đồng (relevance score)")
     snippet: str = Field(default="", description="Đoạn trích dẫn nội dung liên quan")
     url: Optional[str] = Field(default=None, description="Đường dẫn xem tài liệu gốc nếu có")
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="Metadata cấu trúc (chapter, article_number, article_title, chunk_index...)")
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -54,11 +55,12 @@ class RAGOutputParser:
             if hasattr(doc, "page_content") and hasattr(doc, "metadata"):
                 # LangChain Document
                 meta = doc.metadata or {}
-                source = meta.get("source") or meta.get("file_name") or meta.get("title") or "Tài liệu nội bộ"
+                source = meta.get("file_name") or meta.get("source") or meta.get("title") or "Tài liệu nội bộ"
                 page = meta.get("page") or meta.get("section")
                 score = meta.get("score") or meta.get("similarity")
                 snippet = doc.page_content.strip() if doc.page_content else ""
                 url = meta.get("url")
+                extra_meta = {k: v for k, v in meta.items() if k != "_embedding"}
             elif isinstance(doc, dict):
                 # Dict format
                 source = doc.get("source") or doc.get("file_name") or doc.get("title") or "Tài liệu nội bộ"
@@ -67,6 +69,7 @@ class RAGOutputParser:
                 snippet = doc.get("snippet") or doc.get("content") or doc.get("page_content") or ""
                 snippet = str(snippet).strip()
                 url = doc.get("url")
+                extra_meta = dict(doc.get("metadata") or {})
             elif isinstance(doc, SourceCitation):
                 citations.append(doc)
                 continue
@@ -76,6 +79,7 @@ class RAGOutputParser:
                 score = None
                 snippet = str(doc)[:300]
                 url = None
+                extra_meta = {}
 
             citations.append(
                 SourceCitation(
@@ -84,6 +88,7 @@ class RAGOutputParser:
                     score=float(score) if score is not None else None,
                     snippet=snippet,
                     url=url,
+                    metadata=extra_meta,
                 )
             )
 

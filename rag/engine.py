@@ -273,7 +273,34 @@ class CleanRAGCore(BaseRAGCore):
         import re
         art_m = re.search(r"(?:điều|dieu)\s*(?:số|so)?\s*(\d+)\b", query, re.IGNORECASE)
         cls_m = re.search(r"(?:khoản|khoan)\s*(?:số|so)?\s*(\d+)\b", query, re.IGNORECASE)
+        chap_m = re.search(r"(?:chương|chuong|chưong)\s*([IVXLCDM]+|\d+)\b", query, re.IGNORECASE)
+
         if not art_m:
+            if chap_m:
+                roman_map = {
+                    "1": "I", "2": "II", "3": "III", "4": "IV", "5": "V",
+                    "6": "VI", "7": "VII", "8": "VIII", "9": "IX", "10": "X",
+                    "11": "XI", "12": "XII", "13": "XIII", "14": "XIV", "15": "XV",
+                    "16": "XVI", "17": "XVII", "18": "XVIII", "19": "XIX", "20": "XX",
+                }
+                rev_map = {v: k for k, v in roman_map.items()}
+                c_key = chap_m.group(1).strip().upper()
+                variants = [c_key]
+                if c_key in roman_map:
+                    variants.append(roman_map[c_key])
+                elif c_key in rev_map:
+                    variants.append(rev_map[c_key])
+                chap_re = re.compile(
+                    rf"(?:Chương|Chưong)\s+(?:{'|'.join(re.escape(v) for v in variants)})(?=[\.\s:\-\]]|$)",
+                    re.IGNORECASE,
+                )
+                chap_filtered = [
+                    c for c in citations
+                    if chap_re.search(str((getattr(c, "metadata", {}) or {}).get("chapter") or ""))
+                    or chap_re.search(c.snippet[:120])
+                ]
+                if chap_filtered:
+                    return chap_filtered
             return citations
 
         target_art = art_m.group(1)

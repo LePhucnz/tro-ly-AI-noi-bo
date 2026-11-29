@@ -284,7 +284,7 @@ class AdvancedRetriever:
                     target_chapter,
                     len(chapter_docs),
                 )
-                return chapter_docs[: max(top_k, 10)]
+                return chapter_docs[: max(top_k, 16)]
 
         # 1. Tạo query embedding (mở rộng viết tắt nhẹ để tăng độ phủ ngữ nghĩa)
         expanded_query = q_info["expanded_query"]
@@ -739,9 +739,32 @@ class AdvancedRetriever:
 
         return ordered_docs
 
+    @staticmethod
+    def _chapter_variants(chapter_num: str) -> List[str]:
+        """Sinh các biến thể số Ả Rập <-> số La Mã cho số Chương (vd: '1' <-> 'I')."""
+        roman_map = {
+            "1": "I", "2": "II", "3": "III", "4": "IV", "5": "V",
+            "6": "VI", "7": "VII", "8": "VIII", "9": "IX", "10": "X",
+            "11": "XI", "12": "XII", "13": "XIII", "14": "XIV", "15": "XV",
+            "16": "XVI", "17": "XVII", "18": "XVIII", "19": "XIX", "20": "XX",
+        }
+        rev_map = {v: k for k, v in roman_map.items()}
+        key = chapter_num.strip().upper()
+        variants = [key]
+        if key in roman_map:
+            variants.append(roman_map[key])
+        elif key in rev_map:
+            variants.append(rev_map[key])
+        return list(dict.fromkeys(variants))
+
     def _retrieve_by_chapter_metadata(self, chapter_num: str) -> List[Document]:
-        """Truy xuất các chunks thuộc Chương X theo đúng thứ tự tài liệu."""
-        chap_re = re.compile(rf"^(?:Chương|Chưong)\s+{re.escape(chapter_num)}\b", re.IGNORECASE)
+        """Truy xuất các chunks thuộc Chương X (hỗ trợ cả số Ả Rập và số La Mã) theo đúng thứ tự tài liệu."""
+        variants = self._chapter_variants(chapter_num)
+        variants_alt = "|".join(re.escape(v) for v in variants)
+        chap_re = re.compile(
+            rf"^(?:\[[^\]]*?)?(?:Chương|Chưong)\s+(?:{variants_alt})(?=[\.\s:\-\]]|$)",
+            re.IGNORECASE,
+        )
         matched_docs: List[Document] = []
         seen_ids = set()
 

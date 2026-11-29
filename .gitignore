@@ -15,8 +15,10 @@ ENV/
 env/
 ENV*/
 
-# Testing & Coverage
+# Testing & Coverage & Linters
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 .coverage.*
 htmlcov/
@@ -29,9 +31,11 @@ coverage.xml
 tmp/
 temp/
 *.tmp
+*.bak
 logs/
 temp_cv/
 uploads/
+rag_upload_*/
 
 # Streamlit Cache & Telemetry
 .streamlit/
@@ -58,8 +62,8 @@ Thumbs.db
 
 # Environment Variables & Sensitive Credentials
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.pem
 *.key
 *.cert

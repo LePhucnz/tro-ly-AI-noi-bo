@@ -75,8 +75,8 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── cv_preprocessor.py               # Tiền xử lý, chuẩn hóa nội dung hồ sơ CV (.pdf, .docx, .txt, .md)
 │   ├── hasher.py                        # Băm SHA-256 tệp/chunk, sinh deterministic ID & chống nạp trùng lặp
 │   ├── loader_factory.py                # Factory tự động đọc các định dạng: .pdf, .docx, .txt, .csv, .md
-│   ├── text_cleaner.py                  # Loại bỏ header/footer lặp trang PDF, chuẩn hóa khoảng trắng
-│   ├── splitter.py                      # RecursiveCharacterTextSplitter (chunk_size=1000, overlap=200)
+│   ├── text_cleaner.py                  # Loại bỏ header/footer lặp trang PDF, chuẩn hóa Unicode NFC & khoảng trắng
+│   ├── splitter.py                      # Structure-Aware Splitter (Chương/Điều/Khoản + clause_id) & Recursive Splitter
 │   └── ingestion.py                     # DocumentIngestionPipeline (clean -> hash -> split -> deduplicate)
 │
 ├── rag/                                 # Vector Store, Retriever & RAG Engine
@@ -101,7 +101,8 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── rag_coordinator.py               # Bộ điều phối chính kết nối Memory, RAG Core & SSE
 │   └── rag_core_interface.py            # Interface chuẩn BaseRAGCore & DefaultInternalRAGCore fallback
 │
-├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (47 bài test đạt 100%)
+├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (59 test cases)
+│   ├── test_rag_advanced.py             # Kiểm thử Structural Chunking, Retrieval Chương/Điều/Khoản, Token Budget & SSE
 │   ├── test_cv_api.py                   # Kiểm thử các API Endpoints Sàng lọc CV (Batch ranking, upload, validation)
 │   ├── test_cv_screening.py             # Kiểm thử phân hệ Sàng lọc CV, Chống ảo giác & Báo cáo HR
 │   ├── test_core_rag_ingestion.py       # Kiểm thử Ingestion, Hasher, Splitter, ChromaDB, Retriever, Anti-Hallucination
@@ -126,11 +127,12 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ## 🌟 Các Tính năng Nổi bật
 
 ### 1. Phân hệ Hỏi - Đáp Tri thức Nội bộ (RAG Engine)
-- **Ingestion Pipeline chống nạp trùng lặp & Structural Chunking**: Tự động băm mã SHA-256, chuẩn hóa số trang 1-based, ghép trang liên tục cho văn bản Quy chế (`Chương` / `Điều` / `Khoản`) và chia tách theo ranh giới Khoản với `0 overlap` để tránh lặp nội dung, đồng thời lưu metadata `chapter`, `article_number`, `article_title`, `page_start`, `page_end`.
+- **Ingestion Pipeline chống nạp trùng lặp & Structural Chunking**: Tự động băm mã SHA-256, chuẩn hóa số trang 1-based, ghép trang liên tục cho văn bản Quy chế (`Chương` / `Điều` / `Khoản`) và chia tách theo ranh giới Khoản với `0 overlap`. Truyền đầy đủ metadata từ Khoản cha xuống chunk con (`chapter`, `article_number`, `article_title`, `parent_id`, `clause_id`, `clause_number`, `clause_part_index`, `is_clause_continuation`, `page_start`, `page_end`).
 - **Multilingual Embedding (Tiếng Việt)**: Sử dụng `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` cho độ chính xác ngữ nghĩa vượt trội.
-- **Structured Metadata Retrieval & Hybrid Search**: Tự động nhận diện truy vấn cấu trúc (`Chương`, `Điều`, `Khoản` — ví dụ `"Điều số 2"`, `"Khoản 10 Điều 2"`) để lọc chính xác theo `article_number` / `chapter`, kết hợp Dense Vector + BM25 Okapi cho các câu hỏi ngữ nghĩa.
+- **Structured Metadata Retrieval & Scope Filtering**: Tự động nhận diện truy vấn cấu trúc (`Chương`, `Điều`, `Khoản` — hỗ trợ ánh xạ hai chiều số Ả Rập ↔ số La Mã `1 ↔ I`, lọc chặt theo `clause_id` khi hỏi Khoản cụ thể, phân biệt Điều trùng số qua `parent_id`), kết hợp Dense Vector + BM25 Okapi và mở rộng chunk anh em theo `clause_id` / `parent_id`.
+- **Trình bày Markdown Pháp quy & Chống mất phần dài**: Tự động chuẩn hóa bố cục Khoản (`1.`, `2.`, ...), thụt lề Điểm (`a)`, `b)`, `c)`), loại bỏ tag phân mảnh nội bộ và chống trùng lặp theo `chunk_id` để giữ trọn nội dung các Điều nhiều phần.
 - **Quản lý Vector Chunks & Chọn Model AI trên Giao diện**: Hỗ trợ xem danh sách tệp/chunks, xóa chunks theo từng tệp hoặc từng chunk cụ thể, và chuyển đổi linh hoạt Model AI từ `.env` (`openai`, `gemini`, `mock`) hoặc **Ollama Local** ngay trên thanh sidebar Streamlit.
-- **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp, giữ nguyên số Điều/Khoản/Điểm gốc; từ chối lịch sự nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations**) minh bạch.
+- **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp, giữ nguyên số Điều/Khoản/Điểm gốc; từ chối lịch sự nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations** kèm `metadata` cấu trúc trong SSE).
 - **Streaming SSE**: Đẩy từng token chữ cái ra client mượt mà như ChatGPT qua giao thức Server-Sent Events.
 
 ### 2. Phân hệ Sàng lọc CV Tuyển dụng (CV Screening Core)
@@ -192,7 +194,7 @@ Truy cập giao diện tương tác tại: [http://localhost:8501](http://localh
 > - **Chế độ 1**: `💬 Hỏi - Đáp Tri thức Nội bộ`
 > - **Chế độ 2**: `📋 Sàng lọc CV Tuyển dụng (HR)`
 
-### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động (47 Tests đạt 100%)
+### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động (59 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v
@@ -278,7 +280,7 @@ curl -X POST "http://localhost:8000/api/v1/llm/config" \
 
 ## ⚙️ Bảng Biến Môi trường (.env)
 
-Tất cả các tham số có thể điều chỉnh linh hoạt trong tệp [.env](file:///home/nguyentrunghieu/Màn%20hình%20nền/tro-ly-AI-noi-bo/.env):
+Tất cả các tham số có thể điều chỉnh linh hoạt trong tệp `.env` (tham khảo mẫu tại [.env.example](./.env.example)):
 
 | Biến Môi trường | Giá trị Mặc định | Ý nghĩa |
 | :--- | :--- | :--- |

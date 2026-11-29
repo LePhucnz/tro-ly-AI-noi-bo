@@ -327,6 +327,79 @@ class ChromaVectorStoreManager:
                 logger.warning("Không thể tạo lại collection ChromaDB: %s", e)
         self._in_memory_docs.clear()
 
+    def list_chunks(self, limit: int = 500) -> List[Dict[str, Any]]:
+        """Liệt kê danh sách các chunks đang lưu trong collection."""
+        results: List[Dict[str, Any]] = []
+        col = self.get_collection()
+        if col is not None and self.is_native_chroma:
+            try:
+                data = col.get(limit=limit, include=["documents", "metadatas"])
+                ids = data.get("ids") or []
+                docs = data.get("documents") or []
+                metas = data.get("metadatas") or []
+                for idx, cid in enumerate(ids):
+                    meta = metas[idx] if idx < len(metas) and metas[idx] else {}
+                    content = docs[idx] if idx < len(docs) and docs[idx] else ""
+                    file_name = meta.get("file_name") or Path(str(meta.get("source", "unknown"))).name
+                    results.append({
+                        "chunk_id": cid,
+                        "file_name": file_name,
+                        "source": str(meta.get("source", file_name)),
+                        "chunk_index": meta.get("chunk_index", idx),
+                        "snippet": content[:180].replace("\n", " ").strip(),
+                    })
+                return results
+            except Exception as e:
+                logger.warning("Không thể liệt kê chunks ChromaDB: %s", e)
+
+        for idx, (cid, doc) in enumerate(list(self._in_memory_docs.items())[:limit]):
+            meta = doc.metadata or {}
+            file_name = meta.get("file_name") or Path(str(meta.get("source", "unknown"))).name
+            results.append({
+                "chunk_id": cid,
+                "file_name": file_name,
+                "source": str(meta.get("source", file_name)),
+                "chunk_index": meta.get("chunk_index", idx),
+                "snippet": doc.page_content[:180].replace("\n", " ").strip(),
+            })
+        return results
+
+    def delete_chunks(self, ids: List[str]) -> int:
+        """Xóa các chunks theo danh sách chunk_id."""
+        if not ids:
+            return 0
+        existing = self.get_existing_ids(ids)
+        target_ids = [cid for cid in ids if cid in existing]
+        if not target_ids:
+            return 0
+
+        col = self.get_collection()
+        if col is not None and self.is_native_chroma:
+            try:
+                col.delete(ids=target_ids)
+                logger.info("Đã xóa %d chunks khỏi ChromaDB.", len(target_ids))
+                return len(target_ids)
+            except Exception as e:
+                logger.exception("Lỗi khi xóa chunks ChromaDB: %s", e)
+                raise VectorStoreError(f"Không thể xóa chunks: {e}")
+
+        deleted = 0
+        for cid in target_ids:
+            if cid in self._in_memory_docs:
+                del self._in_memory_docs[cid]
+                deleted += 1
+        return deleted
+
+    def delete_by_source(self, file_name: str) -> int:
+        """Xóa toàn bộ chunks thuộc về một tệp/nguồn cụ thể."""
+        chunks = self.list_chunks(limit=10000)
+        matching_ids = [
+            c["chunk_id"]
+            for c in chunks
+            if c["file_name"] == file_name or c["source"] == file_name
+        ]
+        return self.delete_chunks(matching_ids)
+
 
 # ============================================================================
 # Global Singleton Vector Store Manager

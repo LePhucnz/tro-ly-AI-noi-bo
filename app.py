@@ -34,9 +34,136 @@ html, body, [class*="css"] {
     font-family: 'Google Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
-#MainMenu {visibility: hidden;}
-footer {visibility: hidden;}
-header {visibility: hidden;}
+/* Cấu hình Streamlit Header: Giữ trong suốt, không làm mất nút toggle sidebar */
+header[data-testid="stHeader"],
+.stAppHeader {
+    background: transparent !important;
+    visibility: visible !important;
+    pointer-events: none !important;
+    z-index: 99999 !important;
+}
+
+header[data-testid="stHeader"] > * {
+    pointer-events: auto !important;
+}
+
+/* Ẩn thanh công cụ phụ (Deploy, settings hamburger) nhưng giữ lại nút mở sidebar */
+#MainMenu,
+[data-testid="stMainMenu"],
+[data-testid="stToolbarActions"],
+[data-testid="stDecoration"],
+footer {
+    visibility: hidden !important;
+    display: none !important;
+}
+
+/* ====================================================================
+   NÚT MỞ MENU KHI SIDEBAR ĐÓNG GỌN (Prominent Expand Sidebar Button)
+   ==================================================================== */
+[data-testid="stExpandSidebarButton"],
+[data-testid="collapsedControl"],
+[data-testid="stSidebarCollapsedControl"],
+button[data-testid="stSidebarCollapsedControl"],
+.stSidebarCollapsedControl,
+button[aria-label="Expand sidebar"],
+header button[aria-label="Expand sidebar"] {
+    display: inline-flex !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: fixed !important;
+    top: 14px !important;
+    left: 16px !important;
+    z-index: 999999 !important;
+    pointer-events: auto !important;
+    background: linear-gradient(135deg, #1A73E8 0%, #4285F4 100%) !important;
+    color: #FFFFFF !important;
+    border-radius: 12px !important;
+    border: 1px solid rgba(255, 255, 255, 0.45) !important;
+    box-shadow: 0 4px 15px rgba(66, 133, 244, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.25) !important;
+    padding: 8px 16px !important;
+    cursor: pointer !important;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    align-items: center !important;
+    gap: 8px !important;
+    text-decoration: none !important;
+}
+
+/* Hiệu ứng rê chuột (Hover) cho nút mở sidebar */
+[data-testid="stExpandSidebarButton"]:hover,
+[data-testid="collapsedControl"]:hover,
+[data-testid="stSidebarCollapsedControl"]:hover,
+button[data-testid="stSidebarCollapsedControl"]:hover,
+.stSidebarCollapsedControl:hover,
+button[aria-label="Expand sidebar"]:hover,
+header button[aria-label="Expand sidebar"]:hover {
+    background: linear-gradient(135deg, #1557B0 0%, #1A73E8 100%) !important;
+    box-shadow: 0 6px 22px rgba(66, 133, 244, 0.8), 0 0 14px rgba(66, 133, 244, 0.6) !important;
+    transform: translateY(-2px) scale(1.05) !important;
+}
+
+/* Icon bên trong nút mở sidebar */
+[data-testid="stExpandSidebarButton"] svg,
+[data-testid="collapsedControl"] svg,
+[data-testid="stSidebarCollapsedControl"] svg,
+button[data-testid="stSidebarCollapsedControl"] svg,
+.stSidebarCollapsedControl svg,
+button[aria-label="Expand sidebar"] svg {
+    fill: #FFFFFF !important;
+    color: #FFFFFF !important;
+    stroke: #FFFFFF !important;
+    width: 20px !important;
+    height: 20px !important;
+}
+
+/* Nhãn chữ "Mở Menu" đi kèm icon giúp người dùng nhận biết ngay lập tức */
+[data-testid="stExpandSidebarButton"]::after,
+[data-testid="collapsedControl"]::after,
+[data-testid="stSidebarCollapsedControl"]::after,
+button[aria-label="Expand sidebar"]::after {
+    content: "Mở Menu" !important;
+    font-size: 0.88rem !important;
+    font-weight: 600 !important;
+    color: #FFFFFF !important;
+    letter-spacing: 0.3px !important;
+    white-space: nowrap !important;
+    line-height: 1 !important;
+}
+
+/* ====================================================================
+   NÚT ĐÓNG MENU KHI SIDEBAR ĐANG MỞ (Collapse Sidebar Button)
+   ==================================================================== */
+[data-testid="stSidebarCollapseButton"],
+[data-testid="stSidebarHeader"] button,
+button[aria-label="Collapse sidebar"] {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    background: rgba(66, 133, 244, 0.15) !important;
+    border: 1px solid rgba(66, 133, 244, 0.35) !important;
+    border-radius: 10px !important;
+    color: #4285F4 !important;
+    padding: 6px 10px !important;
+    cursor: pointer !important;
+    transition: all 0.2s ease !important;
+}
+
+[data-testid="stSidebarCollapseButton"]:hover,
+[data-testid="stSidebarHeader"] button:hover,
+button[aria-label="Collapse sidebar"]:hover {
+    background: rgba(66, 133, 244, 0.28) !important;
+    border-color: #4285F4 !important;
+    color: #1A73E8 !important;
+    box-shadow: 0 2px 10px rgba(66, 133, 244, 0.35) !important;
+    transform: scale(1.05) !important;
+}
+
+[data-testid="stSidebarCollapseButton"] svg,
+[data-testid="stSidebarHeader"] button svg,
+button[aria-label="Collapse sidebar"] svg {
+    fill: #4285F4 !important;
+    color: #4285F4 !important;
+    stroke: #4285F4 !important;
+}
 
 /* Container chính căn giữa gọn gàng */
 .main .block-container {
@@ -291,6 +418,30 @@ def fetch_vector_stats(base_url: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def fetch_vector_chunks(base_url: str) -> Optional[Dict[str, Any]]:
+    """Lấy danh sách tài liệu và vector chunks từ ChromaDB."""
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            resp = client.get(f"{base_url}/api/v1/documents/chunks")
+            if resp.status_code == 200:
+                return resp.json()
+    except Exception:
+        pass
+    return None
+
+
+def fetch_llm_config(base_url: str) -> Optional[Dict[str, Any]]:
+    """Lấy cấu hình Model AI (.env & Ollama) từ Backend."""
+    try:
+        with httpx.Client(timeout=3.0) as client:
+            resp = client.get(f"{base_url}/api/v1/llm/config")
+            if resp.status_code == 200:
+                return resp.json()
+    except Exception:
+        pass
+    return None
+
+
 def fetch_sample_criteria(base_url: str) -> List[Dict[str, Any]]:
     """Lấy danh sách các bộ tiêu chí tuyển dụng mẫu."""
     try:
@@ -346,7 +497,61 @@ with st.sidebar:
 
         stats = fetch_vector_stats(st.session_state.api_url) if is_online else None
         if stats:
-            st.caption(f"📚 Vector DB: **{stats.get('total_chunks_count', 0)} chunks** | Model: `{stats.get('embedding_provider')}`")
+            st.caption(f"📚 Vector DB: **{stats.get('total_chunks_count', 0)} chunks** | Embedding: `{stats.get('embedding_provider')}`")
+
+        # Chọn Model AI (.env & Ollama)
+        with st.expander("🤖 Chọn Model AI (.env & Ollama)", expanded=True):
+            llm_cfg = fetch_llm_config(st.session_state.api_url) if is_online else None
+            if llm_cfg:
+                cur_prov = llm_cfg.get("llm_provider", "mock")
+                cur_model = llm_cfg.get("llm_model_name", "mock")
+                ollama_online = llm_cfg.get("ollama_online", False)
+                ollama_cnt = len(llm_cfg.get("ollama_models", []))
+
+                st.caption(
+                    f"Đang dùng: **{cur_model}** (`{cur_prov}`) | "
+                    + (f"🟢 Ollama ({ollama_cnt} models)" if ollama_online else "⚪ Ollama Offline")
+                )
+
+                options = llm_cfg.get("options", [])
+                if options:
+                    default_idx = 0
+                    for i, opt in enumerate(options):
+                        if opt["provider"] == cur_prov.lower() and opt["model"] == cur_model:
+                            default_idx = i
+                            break
+
+                    selected_opt_idx = st.selectbox(
+                        "Danh sách Model (.env & Ollama):",
+                        options=list(range(len(options))),
+                        format_func=lambda idx: options[idx]["label"],
+                        index=default_idx,
+                        key="llm_model_selector",
+                    )
+                    save_env_chk = st.checkbox("Lưu cấu hình vào tệp .env", value=True, key="save_llm_env")
+
+                    if st.button("✅ Áp dụng Model AI", use_container_width=True, key="btn_apply_llm"):
+                        chosen = options[selected_opt_idx]
+                        try:
+                            with httpx.Client(timeout=5.0) as client:
+                                resp = client.post(
+                                    f"{st.session_state.api_url}/api/v1/llm/config",
+                                    json={
+                                        "llm_provider": chosen["provider"],
+                                        "llm_model_name": chosen["model"],
+                                        "save_to_env": save_env_chk,
+                                    },
+                                )
+                                if resp.status_code == 200:
+                                    res = resp.json()
+                                    st.success(res.get("message", "Đã cập nhật Model AI!"))
+                                    st.rerun()
+                                else:
+                                    st.error(f"Lỗi: {resp.status_code} - {resp.text}")
+                        except Exception as e:
+                            st.error(f"Không thể cập nhật model: {e}")
+            else:
+                st.caption("Không lấy được cấu hình LLM từ Backend.")
 
         # Quản lý Session ID
         with st.expander("🔑 Quản lý Phiên (Session)", expanded=False):
@@ -381,7 +586,7 @@ with st.sidebar:
                 "Chiến lược tìm kiếm:",
                 options=list(strategy_labels.keys()),
                 format_func=lambda x: strategy_labels[x],
-                index=0,
+                index=1,
             )
 
             top_k = st.slider(
@@ -425,6 +630,90 @@ with st.sidebar:
                                     st.error(f"Lỗi: {resp.status_code} - {resp.text}")
                         except Exception as e:
                             st.error(f"Không thể tải lên: {e}")
+
+        # Quản lý & Xóa Chunks Vector DB
+        with st.expander("🗑️ Quản lý & Xóa Chunks Vector DB", expanded=False):
+            chunks_data = fetch_vector_chunks(st.session_state.api_url) if is_online else None
+            if chunks_data and chunks_data.get("total_chunks", 0) > 0:
+                files_list = chunks_data.get("files", [])
+                chunks_list = chunks_data.get("chunks", [])
+
+                st.caption(f"Hiện có **{chunks_data.get('total_chunks', 0)} chunks** từ **{len(files_list)} tệp**.")
+
+                # Xóa theo tệp nguồn
+                if files_list:
+                    file_options = [f["file_name"] for f in files_list]
+                    file_counts = {f["file_name"]: f["chunk_count"] for f in files_list}
+                    target_file = st.selectbox(
+                        "Chọn tệp để xóa chunks:",
+                        options=file_options,
+                        format_func=lambda fn: f"{fn} ({file_counts.get(fn, 0)} chunks)",
+                        key="delete_file_selector",
+                    )
+                    if st.button("🗑️ Xóa chunks của tệp này", use_container_width=True, key="btn_del_file_chunks"):
+                        try:
+                            with httpx.Client(timeout=10.0) as client:
+                                resp = client.request(
+                                    "DELETE",
+                                    f"{st.session_state.api_url}/api/v1/documents/chunks",
+                                    json={"file_name": target_file},
+                                )
+                                if resp.status_code == 200:
+                                    res = resp.json()
+                                    st.success(f"✅ {res.get('message')}")
+                                    st.rerun()
+                                else:
+                                    st.error(f"Lỗi: {resp.status_code} - {resp.text}")
+                        except Exception as e:
+                            st.error(f"Không thể xóa chunks: {e}")
+
+                # Xóa từng chunk cụ thể
+                if chunks_list:
+                    chunk_labels = {
+                        c["chunk_id"]: f"[{c['file_name']} #{c['chunk_index']}] {c['snippet'][:50]}..."
+                        for c in chunks_list
+                    }
+                    selected_cids = st.multiselect(
+                        "Hoặc chọn từng chunk cụ thể:",
+                        options=list(chunk_labels.keys()),
+                        format_func=lambda cid: chunk_labels[cid],
+                        key="delete_chunk_ids_selector",
+                    )
+                    if selected_cids and st.button(
+                        f"🗑️ Xóa {len(selected_cids)} chunks đã chọn",
+                        use_container_width=True,
+                        key="btn_del_selected_chunks",
+                    ):
+                        try:
+                            with httpx.Client(timeout=10.0) as client:
+                                resp = client.request(
+                                    "DELETE",
+                                    f"{st.session_state.api_url}/api/v1/documents/chunks",
+                                    json={"chunk_ids": selected_cids},
+                                )
+                                if resp.status_code == 200:
+                                    res = resp.json()
+                                    st.success(f"✅ {res.get('message')}")
+                                    st.rerun()
+                                else:
+                                    st.error(f"Lỗi: {resp.status_code} - {resp.text}")
+                        except Exception as e:
+                            st.error(f"Không thể xóa chunks: {e}")
+
+                st.divider()
+                if st.button("🔥 Xóa toàn bộ Vector Chunks (Reset DB)", use_container_width=True, key="btn_reset_vstore"):
+                    try:
+                        with httpx.Client(timeout=10.0) as client:
+                            resp = client.post(f"{st.session_state.api_url}/api/v1/documents/reset")
+                            if resp.status_code == 200:
+                                st.success("✅ Đã xóa toàn bộ Vector Chunks!")
+                                st.rerun()
+                            else:
+                                st.error(f"Lỗi: {resp.status_code} - {resp.text}")
+                    except Exception as e:
+                        st.error(f"Không thể reset Vector DB: {e}")
+            else:
+                st.caption("Vector DB hiện đang trống (0 chunks).")
 
     # ----------------------------------------------------
     # Sidebar cho Chức năng 2: Sàng lọc CV Tuyển dụng (HR)

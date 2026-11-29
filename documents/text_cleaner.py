@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from typing import List, Optional
 
 from documents.loader_factory import Document
@@ -22,15 +23,13 @@ logger = logging.getLogger("text_cleaner")
 # Các pattern phổ biến cần loại bỏ từ tài liệu doanh nghiệp Việt Nam
 # ==============================================================================
 
-# Pattern 1: Header/footer dạng "Tên công ty: Tên tài liệu ... Trang X/Y"
-# Ví dụ: "Bảo Minh: Quy chế nội bộ về quản trị công ty Trang 18/42"
 _PAGE_HEADER_FOOTER_PATTERNS = [
     # "Tên: ... Trang X/Y" hoặc "Trang X / Y"
     re.compile(
         r"^.*?Trang\s+\d+\s*/\s*\d+\s*$",
         re.MULTILINE | re.IGNORECASE,
     ),
-    # Dòng chỉ chứa số trang đơn: "- 18 -" hoặc "—18—"
+    # Dòng chỉ chứa số trang đơn có gạch: "- 18 -" hoặc "—18—"
     re.compile(
         r"^\s*[-—–]\s*\d+\s*[-—–]\s*$",
         re.MULTILINE,
@@ -40,9 +39,18 @@ _PAGE_HEADER_FOOTER_PATTERNS = [
         r"^\s*Page\s+\d+\s+of\s+\d+\s*$",
         re.MULTILINE | re.IGNORECASE,
     ),
-    # Dòng chỉ chứa số trang đứng một mình
+    # Dòng chỉ chứa số trang đứng một mình ở ĐẦU hoặc CUỐI văn bản trang (không xóa số trong bảng ở giữa trang)
     re.compile(
-        r"^\s*\d{1,3}\s*$",
+        r"(?:^\s*\d{1,3}\s*(?=\n|$))|(?:(?<=\n)\s*\d{1,3}\s*$)",
+    ),
+    # Dòng chỉ chứa dấu chấm/gạch ngang phân cách mục lục (ví dụ: ……………………… hoặc ..........)
+    re.compile(
+        r"^\s*[.…·_\-—–]{5,}\s*$",
+        re.MULTILINE,
+    ),
+    # Dòng mục lục dạng "Điều 1. Phạm vi ...... 2" hoặc "Chương I ...... 1"
+    re.compile(
+        r"^.*?[.…·]{4,}\s*\d{1,3}\s*$",
         re.MULTILINE,
     ),
 ]
@@ -71,11 +79,12 @@ class TextCleaner:
         self.custom_patterns = custom_patterns or []
 
     def clean_text(self, text: str) -> str:
-        """Áp dụng toàn bộ pipeline làm sạch trên chuỗi văn bản."""
+        """Áp dụng toàn bộ pipeline làm sạch trên chuỗi văn bản (kèm chuẩn hóa Unicode NFC)."""
         if not text or not text.strip():
             return text
 
-        cleaned = text
+        # Chuẩn hóa Unicode NFC để đồng nhất dấu tiếng Việt
+        cleaned = unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
 
         # Bước 1: Loại bỏ header/footer trang
         if self.remove_headers_footers:

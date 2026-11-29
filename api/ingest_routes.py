@@ -68,6 +68,12 @@ class VectorStoreStatsResponse(BaseModel):
     supported_file_types: List[str]
 
 
+class DeleteChunksRequest(BaseModel):
+    """Yêu cầu xóa các vector chunks theo ID hoặc theo tên tệp."""
+    chunk_ids: Optional[List[str]] = Field(default=None, description="Danh sách chunk_id cần xóa")
+    file_name: Optional[str] = Field(default=None, description="Tên tệp nguồn cần xóa toàn bộ chunks")
+
+
 # --- Endpoints ---
 
 @router.post(
@@ -192,4 +198,58 @@ async def reset_vector_store() -> Dict[str, Any]:
         "success": True,
         "message": f"Đã reset thành công collection '{vstore.collection_name}'.",
         "remaining_chunks": vstore.count(),
+    }
+
+
+@router.get(
+    "/chunks",
+    summary="Liệt kê Vector Chunks",
+    description="Trả về danh sách các tệp và vector chunks đang lưu trong ChromaDB.",
+)
+async def list_vector_chunks(limit: int = 500) -> Dict[str, Any]:
+    """Liệt kê các chunks và thống kê theo từng tệp nguồn."""
+    vstore = get_vector_store_manager()
+    chunks = vstore.list_chunks(limit=limit)
+
+    files_map: Dict[str, int] = {}
+    for ch in chunks:
+        fname = ch.get("file_name") or "unknown"
+        files_map[fname] = files_map.get(fname, 0) + 1
+
+    files_summary = [
+        {"file_name": fname, "chunk_count": cnt}
+        for fname, cnt in sorted(files_map.items(), key=lambda x: x[0].lower())
+    ]
+
+    return {
+        "total_chunks": vstore.count(),
+        "files": files_summary,
+        "chunks": chunks,
+    }
+
+
+@router.delete(
+    "/chunks",
+    summary="Xóa Vector Chunks",
+    description="Xóa các vector chunks cụ thể theo chunk_ids hoặc toàn bộ chunks của một file_name.",
+)
+async def delete_vector_chunks(payload: DeleteChunksRequest) -> Dict[str, Any]:
+    """Xóa từng chunk hoặc toàn bộ chunks của một tệp khỏi ChromaDB."""
+    vstore = get_vector_store_manager()
+    pipeline = get_ingestion_pipeline()
+    deleted_count = 0
+
+    if payload.file_name:
+        deleted_count += vstore.delete_by_source(payload.file_name)
+    if payload.chunk_ids:
+        deleted_count += vstore.delete_chunks(payload.chunk_ids)
+
+    if deleted_count > 0:
+        pipeline.registry.clear()
+
+    return {
+        "success": True,
+        "deleted_count": deleted_count,
+        "remaining_chunks": vstore.count(),
+        "message": f"Đã xóa {deleted_count} vector chunks.",
     }

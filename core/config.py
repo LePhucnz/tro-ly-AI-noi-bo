@@ -116,7 +116,7 @@ class Settings(_SETTINGS_BASE):
     # --- Cấu hình LLM & Anti-Hallucination ---
     LLM_PROVIDER: str = Field(
         default="mock",
-        description="Nhà cung cấp LLM: 'openai', 'gemini', 'anthropic', hoặc 'mock'",
+        description="Nhà cung cấp LLM: 'openai', 'gemini', 'ollama', 'anthropic', hoặc 'mock'",
     )
     LLM_MODEL_NAME: str = Field(
         default="gpt-4o-mini",
@@ -137,6 +137,14 @@ class Settings(_SETTINGS_BASE):
     GOOGLE_API_KEY: Optional[str] = Field(
         default=None,
         description="Khóa API Google Gemini (nếu sử dụng Gemini LLM)",
+    )
+    OLLAMA_BASE_URL: str = Field(
+        default="http://localhost:11434/v1",
+        description="Base URL cho Ollama OpenAI-compatible API",
+    )
+    OLLAMA_HOST: str = Field(
+        default="http://localhost:11434",
+        description="Host URL của Ollama server để lấy danh sách model đã tải",
     )
 
     # Cấu hình Pydantic v2

@@ -7,8 +7,13 @@ thông qua sse-starlette, cung cấp endpoint quản lý phiên và lịch sử 
 from __future__ import annotations
 
 import logging
-from typing import Any, AsyncIterator
+import os
+import re
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, Optional
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from api.schemas import (
@@ -20,6 +25,7 @@ from api.schemas import (
     SessionListResponse,
     SessionMessageSchema,
 )
+from core.config import get_settings
 from services.memory import get_memory_manager
 from services.rag_coordinator import RAGCoordinator
 from services.rag_core_interface import get_rag_core
@@ -200,4 +206,129 @@ async def health_check() -> HealthCheckResponse:
         active_sessions_count=len(memory.list_active_sessions()),
         rag_core=rag_core.__class__.__name__,
     )
+
+
+class LLMConfigUpdateRequest(BaseModel):
+    """Yêu cầu cập nhật cấu hình Model AI."""
+    llm_provider: str = Field(..., description="Nhà cung cấp: mock, openai, gemini, ollama")
+    llm_model_name: str = Field(..., description="Tên model AI")
+    save_to_env: bool = Field(default=True, description="Lưu cấu hình vào tệp .env")
+
+
+def _update_env_file(updates: Dict[str, str], env_path: Path = Path(".env")) -> bool:
+    """Cập nhật các khóa cấu hình trong tệp .env mà vẫn giữ nguyên cấu trúc và ghi chú."""
+    if not env_path.exists():
+        return False
+    lines = env_path.read_text(encoding="utf-8").splitlines()
+    remaining = dict(updates)
+    new_lines: List[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            new_lines.append(line)
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key in remaining:
+            new_lines.append(f"{key}={remaining.pop(key)}")
+        else:
+            new_lines.append(line)
+    for k, v in remaining.items():
+        new_lines.append(f"{k}={v}")
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    return True
+
+
+@router.get(
+    "/llm/config",
+    summary="Lấy cấu hình Model AI (.env & Ollama)",
+)
+async def get_llm_config() -> Dict[str, Any]:
+    """Trả về cấu hình LLM hiện tại từ .env và danh sách model đã tải từ Ollama."""
+    settings = get_settings()
+    ollama_host = getattr(settings, "OLLAMA_HOST", "http://localhost:11434")
+    ollama_models: List[str] = []
+    ollama_online = False
+
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(f"{ollama_host.rstrip('/')}/api/tags")
+            if resp.status_code == 200:
+                ollama_online = True
+                data = resp.json()
+                for m in data.get("models", []):
+                    name = m.get("name")
+                    if name:
+                        ollama_models.append(name)
+    except Exception:
+        pass
+
+    env_options: List[Dict[str, str]] = []
+    if settings.OPENAI_API_KEY and not settings.OPENAI_API_KEY.startswith("your_"):
+        env_options.append({"provider": "openai", "model": "gpt-4o-mini", "label": "OpenAI (.env) • gpt-4o-mini"})
+        env_options.append({"provider": "openai", "model": "gpt-4o", "label": "OpenAI (.env) • gpt-4o"})
+    if settings.GOOGLE_API_KEY and not settings.GOOGLE_API_KEY.startswith("your_"):
+        env_options.append({"provider": "gemini", "model": "gemini-2.5-flash", "label": "Google Gemini (.env) • gemini-2.5-flash"})
+        env_options.append({"provider": "gemini", "model": "gemini-2.5-pro", "label": "Google Gemini (.env) • gemini-2.5-pro"})
+
+    # Đảm bảo model đang cấu hình trong .env luôn xuất hiện trong danh sách
+    current_pair = (settings.LLM_PROVIDER.lower(), settings.LLM_MODEL_NAME)
+    if current_pair[0] in {"openai", "gemini"} and not any(
+        (o["provider"], o["model"]) == current_pair for o in env_options
+    ):
+        env_options.insert(0, {
+            "provider": current_pair[0],
+            "model": current_pair[1],
+            "label": f"{current_pair[0].title()} (.env) • {current_pair[1]}",
+        })
+
+    for m_name in ollama_models:
+        env_options.append({"provider": "ollama", "model": m_name, "label": f"Ollama Local • {m_name}"})
+
+    env_options.append({"provider": "mock", "model": "mock", "label": "Mock (Offline Demo • Không gọi LLM)"})
+
+    return {
+        "llm_provider": settings.LLM_PROVIDER,
+        "llm_model_name": settings.LLM_MODEL_NAME,
+        "ollama_online": ollama_online,
+        "ollama_models": ollama_models,
+        "options": env_options,
+    }
+
+
+@router.post(
+    "/llm/config",
+    summary="Cập nhật Model AI đang sử dụng",
+)
+async def update_llm_config(payload: LLMConfigUpdateRequest) -> Dict[str, Any]:
+    """Chuyển đổi LLM_PROVIDER / LLM_MODEL_NAME trực tiếp và lưu vào tệp .env."""
+    provider = payload.llm_provider.strip().lower()
+    if provider not in {"mock", "openai", "gemini", "ollama"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="llm_provider phải là một trong: mock, openai, gemini, ollama.",
+        )
+
+    model_name = payload.llm_model_name.strip()
+    if not model_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="llm_model_name không được để trống.",
+        )
+
+    os.environ["LLM_PROVIDER"] = provider
+    os.environ["LLM_MODEL_NAME"] = model_name
+    saved_to_env = False
+    if payload.save_to_env:
+        saved_to_env = _update_env_file({"LLM_PROVIDER": provider, "LLM_MODEL_NAME": model_name})
+
+    get_settings.cache_clear()
+    new_settings = get_settings()
+
+    return {
+        "success": True,
+        "llm_provider": new_settings.LLM_PROVIDER,
+        "llm_model_name": new_settings.LLM_MODEL_NAME,
+        "saved_to_env": saved_to_env,
+        "message": f"Đã chuyển sang model '{new_settings.LLM_MODEL_NAME}' ({new_settings.LLM_PROVIDER}).",
+    }
 

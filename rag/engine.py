@@ -143,6 +143,188 @@ class CleanRAGCore(BaseRAGCore):
         )
         return citations
 
+    @staticmethod
+    def _format_legal_markdown(raw_text: str) -> str:
+        """
+        Chuẩn hóa bố cục trình bày văn bản pháp quy / quy chế sang Markdown dễ đọc:
+        - Loại bỏ tag phân mảnh nội bộ kiểu `[... (Phần 2/3)]` xen giữa các phần.
+        - Tách các Khoản (1., 2., ..., 9.) bị dính liền sau `.` / `;` / `:` xuống dòng riêng.
+        - Tách các Điểm (a), b), c)...) sau `:` / `;` thành danh sách con thụt lề.
+        - Chuẩn hóa gạch đầu dòng `•` thành Markdown list `-`.
+        """
+        import re
+        if not raw_text or not raw_text.strip():
+            return raw_text
+
+        text = raw_text.strip()
+
+        # 1. Xóa tag phân mảnh nội bộ `[... (Phần X/Y)]` và tag `[Chương ...]` lặp giữa các đoạn
+        text = re.sub(r"\[[^\]]*\(Phần\s+\d+/\d+\)\]\s*", "", text)
+        text = re.sub(r"^\[Chương[^\]]*\]\s*", "", text, flags=re.MULTILINE)
+
+        # 2. Tách tiêu đề "Điều X. Tên điều" nếu bị dính liền với câu mở đầu hoặc Khoản 1 trên cùng dòng
+        text = re.sub(
+            r"(Điều\s+\d+\.[^\n]*?)\s+(1\.\s+)",
+            r"**\1**\n\n\2",
+            text,
+            count=1,
+        )
+
+        # 3. Chuẩn hóa bullet '•' ở đầu dòng hoặc sau khoảng trắng thành '- '
+        text = re.sub(r"(?:^|\n)\s*•\s*", "\n- ", text)
+        text = re.sub(r"(?<=[:;])\s+•\s+", "\n- ", text)
+
+        # 4. Tách các Điểm nhỏ a), b), c), d), đ)... bị dính liền sau ':' hoặc ';'
+        text = re.sub(
+            r"(?<=[:;])\s+([a-zđ]\))\s+",
+            r"\n  - **\1** ",
+            text,
+        )
+
+        # 5. Tách các Khoản (1., 2., ..., 99.) bị dính liền sau dấu '.', ';', ':'
+        #    Dùng lookbehind dấu câu nên tránh được các số trong câu như "khoản 6", "Phụ lục 01", "48 tiếng"
+        text = re.sub(
+            r"(?<=[.;:])\s+(\d{1,2}\.)\s+(?=[A-ZÀ-ỸĐa-zà-ỹđ\(])",
+            r"\n\n**\1** ",
+            text,
+        )
+
+        # 6. Làm đẹp các Khoản đã ở sẵn đầu dòng (in đậm số khoản và đảm bảo có dòng trống ngăn cách)
+        text = re.sub(
+            r"(?:^|\n)(\d{1,2}\.)\s+",
+            r"\n\n**\1** ",
+            text,
+        )
+        # Dòng bắt đầu bằng điểm a), b) ở đầu dòng -> thụt lề thành sub-list
+        text = re.sub(
+            r"(?:^|\n)([a-zđ]\))\s+",
+            r"\n  - **\1** ",
+            text,
+        )
+
+        # 7. Thu gọn dòng trống thừa (tối đa 2 dấu xuống dòng)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
+
+    @staticmethod
+    def _trim_snippet_to_clause(snippet: str, clause_num: str) -> str:
+        """
+        Cắt gọn đoạn trích trong trường hợp 1 chunk chứa cả phần đầu/cuối của Khoản khác,
+        chỉ giữ lại đúng nội dung thuộc Khoản đang hỏi (giữ nguyên dòng header [...] ở đầu nếu có).
+        """
+        import re
+        lines = snippet.splitlines()
+        if not lines:
+            return snippet
+
+        header_lines: List[str] = []
+        body_start = 0
+        if lines[0].strip().startswith("[") and "]" in lines[0]:
+            header_lines.append(lines[0])
+            body_start = 1
+
+        body_lines = lines[body_start:]
+        clause_start_re = re.compile(r"^\s*(\d+)\.\s+")
+        target_idx: Optional[int] = None
+        end_idx: Optional[int] = None
+
+        for idx, ln in enumerate(body_lines):
+            m = clause_start_re.match(ln)
+            if m:
+                num = m.group(1)
+                if num == clause_num and target_idx is None:
+                    target_idx = idx
+                elif target_idx is not None and num != clause_num:
+                    end_idx = idx
+                    break
+                elif target_idx is None and num != clause_num:
+                    # Nếu chưa thấy target_idx nhưng gặp khoản khác (ví dụ đầu chunk là phần tiếp của khoản trước,
+                    # hoặc chunk chỉ chứa khoản khác) -> tiếp tục quét xem có target_idx phía sau không
+                    continue
+
+        if target_idx is not None:
+            sliced = body_lines[target_idx:end_idx] if end_idx is not None else body_lines[target_idx:]
+            return "\n".join(header_lines + sliced).strip()
+
+        # Trường hợp chunk là phần tiếp nối của Khoản đang hỏi (không có '2.' ở đầu)
+        # nhưng ở cuối chunk có thể dính sang '3. ...'
+        for idx, ln in enumerate(body_lines):
+            m = clause_start_re.match(ln)
+            if m and m.group(1) != clause_num:
+                if idx == 0:
+                    return ""  # Chunk bắt đầu ngay bằng khoản khác -> loại bỏ
+                return "\n".join(header_lines + body_lines[:idx]).strip()
+
+        return snippet
+
+    @classmethod
+    def _filter_citations_by_scope(
+        cls,
+        query: str,
+        citations: List[SourceCitation],
+    ) -> List[SourceCitation]:
+        """
+        Scope Filtering: kiểm tra phạm vi câu hỏi (Điều Y, Khoản X) trước khi dựng context
+        và trước khi fallback trả nội dung, ngăn chặn đưa nhầm khoản khác vào câu trả lời.
+        """
+        if not citations or not query:
+            return citations
+
+        import re
+        art_m = re.search(r"(?:điều|dieu)\s*(?:số|so)?\s*(\d+)\b", query, re.IGNORECASE)
+        cls_m = re.search(r"(?:khoản|khoan)\s*(?:số|so)?\s*(\d+)\b", query, re.IGNORECASE)
+        if not art_m:
+            return citations
+
+        target_art = art_m.group(1)
+        filtered = [
+            c for c in citations
+            if str((getattr(c, "metadata", {}) or {}).get("article_number") or "") == target_art
+        ]
+        if not filtered:
+            filtered = list(citations)
+
+        is_ambiguous = any((getattr(c, "metadata", {}) or {}).get("ambiguous_article") for c in filtered)
+        if cls_m and not is_ambiguous:
+            target_cls = cls_m.group(1)
+            scoped: List[SourceCitation] = []
+            for c in filtered:
+                c_meta = getattr(c, "metadata", {}) or {}
+                cid_str = str(c_meta.get("clause_id") or "")
+                clauses_csv = [x.strip() for x in str(c_meta.get("clauses") or "").split(",") if x.strip()]
+                c_num_meta = str(c_meta.get("clause_number") or "")
+                is_cont = bool(c_meta.get("is_clause_continuation", False))
+
+                belongs_to_clause = (
+                    cid_str.endswith(f"_khoan_{target_cls}")
+                    or target_cls in clauses_csv
+                    or c_num_meta == target_cls
+                )
+                # Nếu chunk cũ chưa có clause_id nhưng được retriever đánh dấu hoặc chứa đúng khoản
+                if not belongs_to_clause and not cid_str and not clauses_csv:
+                    belongs_to_clause = bool(
+                        re.search(rf"^\s*{re.escape(target_cls)}\.\s+", c.snippet, re.MULTILINE)
+                        or is_cont
+                    )
+
+                if belongs_to_clause:
+                    trimmed_snippet = cls._trim_snippet_to_clause(c.snippet, target_cls)
+                    if trimmed_snippet:
+                        c_copy = SourceCitation(
+                            source=c.source,
+                            page=c.page,
+                            score=c.score,
+                            snippet=trimmed_snippet,
+                            url=c.url,
+                            metadata=dict(c_meta),
+                        )
+                        scoped.append(c_copy)
+
+            if scoped:
+                return scoped
+
+        return filtered
+
     async def stream_answer(
         self,
         query: str,
@@ -167,6 +349,9 @@ class CleanRAGCore(BaseRAGCore):
                 yield word + (" " if idx < len(words) - 1 else "")
                 await asyncio.sleep(0.02)
             return
+
+        # 1.5. Scope Filtering trước khi dựng context cho LLM và trước Fallback
+        citations = self._filter_citations_by_scope(query, citations)
 
         # 2. Xây dựng messages cho LLM từ Anti-Hallucination Prompt
         # Chuyển SourceCitation sang dạng Document-like để format_context xử lý
@@ -319,7 +504,7 @@ class CleanRAGCore(BaseRAGCore):
 
         for c in citations:
             c_meta = getattr(c, "metadata", {}) or {}
-            snippet_key = c.snippet.strip()[:100]
+            snippet_key = str(c_meta.get("chunk_id") or c.snippet.strip())
             if snippet_key and snippet_key not in seen_snippets:
                 seen_snippets.add(snippet_key)
                 sec_key = (
@@ -328,13 +513,30 @@ class CleanRAGCore(BaseRAGCore):
                     c_meta.get("article_title", ""),
                 )
                 distinct_sections.add(sec_key)
+                formatted_snip = self._format_legal_markdown(c.snippet.strip())
                 if is_ambiguous:
                     header_parts = [p for p in [sec_key[0], sec_key[1], sec_key[2]] if p]
-                    unique_blocks.append(f"**[{' | '.join(header_parts)}]**\n{c.snippet.strip()}")
+                    unique_blocks.append(f"**[{' | '.join(header_parts)}]**\n\n{formatted_snip}")
                 else:
-                    unique_blocks.append(c.snippet.strip())
+                    unique_blocks.append(formatted_snip)
 
-        combined_content = "\n\n---\n\n".join(unique_blocks) if is_ambiguous else "\n\n".join(unique_blocks)
+        if is_ambiguous:
+            combined_content = "\n\n---\n\n".join(unique_blocks)
+        else:
+            # Gộp các phần của cùng một Điều/văn bản rồi chuẩn hóa lại bố cục tổng thể một lần nữa
+            header_title = ""
+            first_meta = (getattr(citations[0], "metadata", {}) or {}) if citations else {}
+            chap_name = first_meta.get("chapter") or ""
+            art_title = first_meta.get("article_title") or ""
+            if art_title:
+                chap_suffix = f" *({chap_name})*" if chap_name else ""
+                header_title = f"**{art_title}**{chap_suffix}\n\n"
+            joined_blocks = self._format_legal_markdown("\n\n".join(unique_blocks))
+            # Tránh lặp lại dòng tiêu đề Điều nếu joined_blocks đã bắt đầu bằng tiêu đề Điều
+            if header_title and art_title and not joined_blocks.lstrip("*").startswith(art_title[:20]):
+                combined_content = f"{header_title}{joined_blocks}"
+            else:
+                combined_content = joined_blocks
         ambiguous_note = (
             "\n\n*Lưu ý: Hệ thống tìm thấy nhiều mục có cùng số Điều ở các chương/tài liệu khác nhau nên đã liệt kê tách biệt. "
             "Vui lòng cho biết rõ tiêu đề Điều hoặc tên tài liệu bạn muốn tra cứu chi tiết.*"

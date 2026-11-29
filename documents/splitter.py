@@ -404,7 +404,7 @@ class DocumentSplitter:
             flush_section()
 
             # Tạo các chunks từ sections (chia theo Khoản, không overlap để tránh lặp nội dung)
-            raw_chunk_records: List[Tuple[str, Dict[str, Any], int]] = []
+            raw_chunk_records: List[Tuple[str, Dict[str, Any], int, Dict[str, Any]]] = []
             for sec_idx, sec in enumerate(sections):
                 content = sec["content"]
                 prefix_parts = []
@@ -417,19 +417,20 @@ class DocumentSplitter:
                     header_prefix = f"[{sec['chapter']}]\n" if (sec["chapter"] and sec["article_title"]) else (
                         f"[{' | '.join(prefix_parts)}]\n" if prefix_parts and not content.startswith(sec["article_title"]) else ""
                     )
-                    raw_chunk_records.append((f"{header_prefix}{content}".strip(), sec, sec_idx))
+                    raw_chunk_records.append((f"{header_prefix}{content}".strip(), sec, sec_idx, {}))
                 else:
-                    sub_texts = self._split_article_by_clauses(content, max_article_chars)
-                    for sub_idx, sub in enumerate(sub_texts, 1):
-                        sub_header = f"[{' | '.join(prefix_parts)} (Phần {sub_idx}/{len(sub_texts)})]\n" if prefix_parts else ""
-                        raw_chunk_records.append((f"{sub_header}{sub.strip()}".strip(), sec, sec_idx))
+                    sub_items = self._split_article_by_clauses_with_meta(content, max_article_chars)
+                    total_sub = len(sub_items)
+                    for sub_idx, item in enumerate(sub_items, 1):
+                        sub_header = f"[{' | '.join(prefix_parts)} (Phần {sub_idx}/{total_sub})]\n\n" if prefix_parts else ""
+                        raw_chunk_records.append((f"{sub_header}{item['text'].strip()}".strip(), sec, sec_idx, item))
 
             total_chunks = len(raw_chunk_records)
             doc_chunks: List[Document] = []
             clause_num_re = re.compile(r"^\s*(\d+)\.\s+", re.MULTILINE)
             point_num_re = re.compile(r"^\s*([a-zđ])\)\s+", re.MULTILINE | re.IGNORECASE)
             from pathlib import Path
-            for chunk_idx, (text_chunk, sec, sec_idx) in enumerate(raw_chunk_records):
+            for chunk_idx, (text_chunk, sec, sec_idx, clause_info) in enumerate(raw_chunk_records):
                 chunk_hash = DocumentHasher.compute_sha256(text_chunk)
                 chunk_id = DocumentHasher.generate_chunk_id(
                     doc_hash=doc_hash,
@@ -444,7 +445,7 @@ class DocumentSplitter:
                     if sec.get("article_number")
                     else f"{doc_hash[:12]}_sec_{sec_idx}"
                 )
-                clauses_found = list(dict.fromkeys(clause_num_re.findall(text_chunk)))
+                clauses_found = clause_info.get("clauses_list") or list(dict.fromkeys(clause_num_re.findall(text_chunk)))
                 points_found = list(dict.fromkeys(point_num_re.findall(text_chunk)))
 
                 chunk_metadata = dict(base_meta)
@@ -470,6 +471,12 @@ class DocumentSplitter:
                 if clauses_found:
                     chunk_metadata["clauses"] = ",".join(clauses_found)
                     chunk_metadata["clause_number"] = clauses_found[0] if len(clauses_found) == 1 else f"{clauses_found[0]}-{clauses_found[-1]}"
+                    if len(clauses_found) == 1:
+                        chunk_metadata["clause_id"] = f"{parent_id}_khoan_{clauses_found[0]}"
+                if clause_info.get("clause_part_index") is not None:
+                    chunk_metadata["clause_part_index"] = int(clause_info["clause_part_index"])
+                    chunk_metadata["clause_total_parts"] = int(clause_info.get("clause_total_parts", 1))
+                    chunk_metadata["is_clause_continuation"] = bool(clause_info.get("is_clause_continuation", False))
                 if points_found:
                     chunk_metadata["point_number"] = ",".join(points_found)
                 if section_label:
@@ -502,52 +509,86 @@ class DocumentSplitter:
         return all_chunks
 
     def _split_article_by_clauses(self, content: str, max_chars: int) -> List[str]:
+        """Giữ tương thích: trả về danh sách chuỗi đã tách theo Khoản."""
+        return [item["text"] for item in self._split_article_by_clauses_with_meta(content, max_chars)]
+
+    def _split_article_by_clauses_with_meta(self, content: str, max_chars: int) -> List[Dict[str, Any]]:
         """
         Chia một Điều dài thành các phần theo ranh giới Khoản (1., 2., 3., ...)
-        với 0 overlap để không bị lặp lại nội dung và không cắt ngang khoản.
+        với 0 overlap và truyền đầy đủ metadata của khoản cha xuống từng chunk con
+        (kể cả các chunk tiếp nối không có nhãn '2.' ở đầu).
         """
-        clause_start_re = re.compile(r"^\s*\d+\.\s+")
-        blocks: List[str] = []
-        current_block: List[str] = []
+        clause_start_re = re.compile(r"^\s*(\d+)\.\s+")
+        blocks: List[Tuple[Optional[str], str]] = []
+        current_lines: List[str] = []
+        current_clause_num: Optional[str] = None
 
         for line in content.splitlines():
-            if clause_start_re.match(line) and current_block:
-                blocks.append("\n".join(current_block).strip())
-                current_block = [line]
+            m = clause_start_re.match(line)
+            if m and current_lines:
+                blocks.append((current_clause_num, "\n".join(current_lines).strip()))
+                current_lines = [line]
+                current_clause_num = m.group(1)
             else:
-                current_block.append(line)
-        if current_block:
-            blocks.append("\n".join(current_block).strip())
+                if m and current_clause_num is None:
+                    current_clause_num = m.group(1)
+                current_lines.append(line)
+        if current_lines:
+            blocks.append((current_clause_num, "\n".join(current_lines).strip()))
 
-        # Gom các khối khoản vào từng chunk sao cho <= max_chars
-        chunks: List[str] = []
-        buf: List[str] = []
+        results: List[Dict[str, Any]] = []
+        buf_texts: List[str] = []
+        buf_nums: List[str] = []
         buf_len = 0
 
-        for blk in blocks:
+        def _flush_buf() -> None:
+            if not buf_texts:
+                return
+            joined = "\n".join(buf_texts).strip()
+            if joined:
+                results.append({
+                    "text": joined,
+                    "clauses_list": list(dict.fromkeys(buf_nums)),
+                    "clause_part_index": 1 if len(dict.fromkeys(buf_nums)) == 1 else None,
+                    "clause_total_parts": 1 if len(dict.fromkeys(buf_nums)) == 1 else None,
+                    "is_clause_continuation": False,
+                })
+
+        for c_num, blk in blocks:
             if not blk:
                 continue
             if len(blk) > max_chars:
-                if buf:
-                    chunks.append("\n".join(buf).strip())
-                    buf = []
-                    buf_len = 0
-                chunks.extend(self._no_overlap_splitter.split_text(blk))
+                _flush_buf()
+                buf_texts = []
+                buf_nums = []
+                buf_len = 0
+
+                sub_parts = [s.strip() for s in self._no_overlap_splitter.split_text(blk) if s.strip()]
+                total_parts = len(sub_parts)
+                for p_idx, sp in enumerate(sub_parts, 1):
+                    results.append({
+                        "text": sp,
+                        "clauses_list": [c_num] if c_num else [],
+                        "clause_part_index": p_idx if c_num else None,
+                        "clause_total_parts": total_parts if c_num else None,
+                        "is_clause_continuation": bool(c_num and p_idx > 1),
+                    })
                 continue
 
-            added_len = len(blk) + (1 if buf else 0)
-            if buf and buf_len + added_len > max_chars:
-                chunks.append("\n".join(buf).strip())
-                buf = [blk]
+            added_len = len(blk) + (1 if buf_texts else 0)
+            if buf_texts and buf_len + added_len > max_chars:
+                _flush_buf()
+                buf_texts = [blk]
+                buf_nums = [c_num] if c_num else []
                 buf_len = len(blk)
             else:
-                buf.append(blk)
+                buf_texts.append(blk)
+                if c_num:
+                    buf_nums.append(c_num)
                 buf_len += added_len
 
-        if buf:
-            chunks.append("\n".join(buf).strip())
-
-        return [c for c in chunks if c.strip()]
+        _flush_buf()
+        return results
 
     @staticmethod
     def _has_structured_headings_or_tables(documents: List[Document]) -> bool:

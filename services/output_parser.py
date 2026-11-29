@@ -27,6 +27,7 @@ class SourceCitation(BaseModel):
             "score": round(self.score, 4) if self.score is not None else None,
             "snippet": self.snippet.strip(),
             "url": self.url,
+            "metadata": self.metadata,
         }
 
 

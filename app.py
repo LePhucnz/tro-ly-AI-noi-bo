@@ -34,9 +34,136 @@ html, body, [class*="css"] {
     font-family: 'Google Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
-#MainMenu {visibility: hidden;}
-footer {visibility: hidden;}
-header {visibility: hidden;}
+/* Cấu hình Streamlit Header: Giữ trong suốt, không làm mất nút toggle sidebar */
+header[data-testid="stHeader"],
+.stAppHeader {
+    background: transparent !important;
+    visibility: visible !important;
+    pointer-events: none !important;
+    z-index: 99999 !important;
+}
+
+header[data-testid="stHeader"] > * {
+    pointer-events: auto !important;
+}
+
+/* Ẩn thanh công cụ phụ (Deploy, settings hamburger) nhưng giữ lại nút mở sidebar */
+#MainMenu,
+[data-testid="stMainMenu"],
+[data-testid="stToolbarActions"],
+[data-testid="stDecoration"],
+footer {
+    visibility: hidden !important;
+    display: none !important;
+}
+
+/* ====================================================================
+   NÚT MỞ MENU KHI SIDEBAR ĐÓNG GỌN (Prominent Expand Sidebar Button)
+   ==================================================================== */
+[data-testid="stExpandSidebarButton"],
+[data-testid="collapsedControl"],
+[data-testid="stSidebarCollapsedControl"],
+button[data-testid="stSidebarCollapsedControl"],
+.stSidebarCollapsedControl,
+button[aria-label="Expand sidebar"],
+header button[aria-label="Expand sidebar"] {
+    display: inline-flex !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: fixed !important;
+    top: 14px !important;
+    left: 16px !important;
+    z-index: 999999 !important;
+    pointer-events: auto !important;
+    background: linear-gradient(135deg, #1A73E8 0%, #4285F4 100%) !important;
+    color: #FFFFFF !important;
+    border-radius: 12px !important;
+    border: 1px solid rgba(255, 255, 255, 0.45) !important;
+    box-shadow: 0 4px 15px rgba(66, 133, 244, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.25) !important;
+    padding: 8px 16px !important;
+    cursor: pointer !important;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    align-items: center !important;
+    gap: 8px !important;
+    text-decoration: none !important;
+}
+
+/* Hiệu ứng rê chuột (Hover) cho nút mở sidebar */
+[data-testid="stExpandSidebarButton"]:hover,
+[data-testid="collapsedControl"]:hover,
+[data-testid="stSidebarCollapsedControl"]:hover,
+button[data-testid="stSidebarCollapsedControl"]:hover,
+.stSidebarCollapsedControl:hover,
+button[aria-label="Expand sidebar"]:hover,
+header button[aria-label="Expand sidebar"]:hover {
+    background: linear-gradient(135deg, #1557B0 0%, #1A73E8 100%) !important;
+    box-shadow: 0 6px 22px rgba(66, 133, 244, 0.8), 0 0 14px rgba(66, 133, 244, 0.6) !important;
+    transform: translateY(-2px) scale(1.05) !important;
+}
+
+/* Icon bên trong nút mở sidebar */
+[data-testid="stExpandSidebarButton"] svg,
+[data-testid="collapsedControl"] svg,
+[data-testid="stSidebarCollapsedControl"] svg,
+button[data-testid="stSidebarCollapsedControl"] svg,
+.stSidebarCollapsedControl svg,
+button[aria-label="Expand sidebar"] svg {
+    fill: #FFFFFF !important;
+    color: #FFFFFF !important;
+    stroke: #FFFFFF !important;
+    width: 20px !important;
+    height: 20px !important;
+}
+
+/* Nhãn chữ "Mở Menu" đi kèm icon giúp người dùng nhận biết ngay lập tức */
+[data-testid="stExpandSidebarButton"]::after,
+[data-testid="collapsedControl"]::after,
+[data-testid="stSidebarCollapsedControl"]::after,
+button[aria-label="Expand sidebar"]::after {
+    content: "Mở Menu" !important;
+    font-size: 0.88rem !important;
+    font-weight: 600 !important;
+    color: #FFFFFF !important;
+    letter-spacing: 0.3px !important;
+    white-space: nowrap !important;
+    line-height: 1 !important;
+}
+
+/* ====================================================================
+   NÚT ĐÓNG MENU KHI SIDEBAR ĐANG MỞ (Collapse Sidebar Button)
+   ==================================================================== */
+[data-testid="stSidebarCollapseButton"],
+[data-testid="stSidebarHeader"] button,
+button[aria-label="Collapse sidebar"] {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    background: rgba(66, 133, 244, 0.15) !important;
+    border: 1px solid rgba(66, 133, 244, 0.35) !important;
+    border-radius: 10px !important;
+    color: #4285F4 !important;
+    padding: 6px 10px !important;
+    cursor: pointer !important;
+    transition: all 0.2s ease !important;
+}
+
+[data-testid="stSidebarCollapseButton"]:hover,
+[data-testid="stSidebarHeader"] button:hover,
+button[aria-label="Collapse sidebar"]:hover {
+    background: rgba(66, 133, 244, 0.28) !important;
+    border-color: #4285F4 !important;
+    color: #1A73E8 !important;
+    box-shadow: 0 2px 10px rgba(66, 133, 244, 0.35) !important;
+    transform: scale(1.05) !important;
+}
+
+[data-testid="stSidebarCollapseButton"] svg,
+[data-testid="stSidebarHeader"] button svg,
+button[aria-label="Collapse sidebar"] svg {
+    fill: #4285F4 !important;
+    color: #4285F4 !important;
+    stroke: #4285F4 !important;
+}
 
 /* Container chính căn giữa gọn gàng */
 .main .block-container {

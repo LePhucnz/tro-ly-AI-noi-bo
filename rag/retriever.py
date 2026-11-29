@@ -334,7 +334,7 @@ class AdvancedRetriever:
 
         # 4. Khử trùng lặp an toàn và mở rộng chunk anh em (Neighbor Expansion) khi một mục đa phần bị thiếu
         deduped = self._deduplicate_retrieved_docs(selected)
-        expanded_docs = self._expand_semantic_neighbors(deduped, max_extra=2)
+        expanded_docs = self._expand_semantic_neighbors(deduped, max_extra=12)
         logger.info(
             "[RAG-TRACE][Retrieval] strategy=%s | candidates=%d | selected=%d | after_neighbor_expansion=%d | ids=%s",
             clean_strategy,
@@ -613,25 +613,28 @@ class AdvancedRetriever:
         if not matched_docs:
             return []
 
-        # Nhóm các chunks theo từng Điều cụ thể (tài liệu + chương + tiêu đề + parent_id nếu có)
+        # Nhóm các chunks theo parent_id (định danh ưu tiên của từng Điều), fallback theo (file, chapter, title)
         from pathlib import Path
-        groups: Dict[Tuple[str, str, str], List[Document]] = {}
+        groups: Dict[str, List[Document]] = {}
+        group_meta_info: Dict[str, Tuple[str, str, str]] = {}
         for d in matched_docs:
             m = d.metadata
             fname = str(m.get("file_name") or (Path(str(m.get("source", ""))).name if m.get("source") else "unknown"))
             chap = str(m.get("chapter") or "")
             art_title = str(m.get("article_title") or "")
-            g_key = (fname, chap, art_title)
+            pid = m.get("parent_id")
+            g_key = str(pid) if pid else f"{fname}||{chap}||{art_title}"
             groups.setdefault(g_key, []).append(d)
+            group_meta_info.setdefault(g_key, (fname, chap, art_title))
 
         # Sắp xếp chunks trong từng nhóm theo đúng thứ tự tài liệu
         for g_docs in groups.values():
             g_docs.sort(key=lambda d: (int(d.metadata.get("chunk_index", 0)), str(d.metadata.get("chunk_id", ""))))
 
         # Nếu có nhiều mục cùng số Điều (trùng số Điều trong 1 file hoặc nhiều file)
-        selected_groups: List[Tuple[Tuple[str, str, str], List[Document]]] = sorted(
+        selected_groups: List[Tuple[str, List[Document]]] = sorted(
             groups.items(),
-            key=lambda item: (item[0][0], int(item[1][0].metadata.get("chunk_index", 0))),
+            key=lambda item: (group_meta_info[item[0]][0], int(item[1][0].metadata.get("chunk_index", 0))),
         )
 
         if len(selected_groups) > 1 and query.strip():
@@ -650,9 +653,9 @@ class AdvancedRetriever:
             hint_phrase = " ".join(hint_tokens)
 
             if hint_tokens:
-                scored_groups: List[Tuple[float, Tuple[str, str, str], List[Document]]] = []
+                scored_groups: List[Tuple[float, str, List[Document]]] = []
                 for g_key, g_docs in selected_groups:
-                    fname, chap, art_title = g_key
+                    fname, chap, art_title = group_meta_info[g_key]
                     target_text = _remove_accents(f"{art_title} {chap} {fname}")
                     target_tokens = set(re.sub(r"[^\w\s]", " ", target_text).split())
                     overlap = sum(1 for t in hint_tokens if t in target_tokens)
@@ -674,17 +677,65 @@ class AdvancedRetriever:
                     d.metadata["ambiguous_group_count"] = len(selected_groups)
                 ordered_docs.append(d)
 
-        # Nếu người dùng hỏi đích danh Khoản X trong Điều Y (và không mơ hồ), đưa chunk chứa Khoản X lên đầu
+        # Nếu người dùng hỏi đích danh Khoản X trong Điều Y (và không mơ hồ):
+        # LỌC CHẶT chỉ trả về các chunk thuộc đúng Khoản X (bao gồm cả chunk tiếp nối), KHÔNG trả các khoản khác!
         if clause_number and not is_ambiguous:
-            clause_re = re.compile(rf"^\s*{re.escape(clause_number)}\.\s+", re.MULTILINE)
-            prioritized = [d for d in ordered_docs if clause_re.search(d.page_content)]
-            if prioritized:
-                others = [d for d in ordered_docs if d not in prioritized]
-                for d in prioritized:
+            target_c = str(clause_number).strip()
+            clause_re = re.compile(rf"^\s*{re.escape(target_c)}\.\s+", re.MULTILINE)
+            other_clause_re = re.compile(r"^\s*(\d+)\.\s+", re.MULTILINE)
+
+            # Ưu tiên 1: Lọc chính xác qua metadata truyền từ khoản cha (clause_id / clauses / clause_number)
+            meta_matched: List[Document] = []
+            for d in ordered_docs:
+                m = d.metadata or {}
+                cid_str = str(m.get("clause_id") or "")
+                clauses_csv = [c.strip() for c in str(m.get("clauses") or "").split(",") if c.strip()]
+                c_num_meta = str(m.get("clause_number") or "")
+                if (
+                    cid_str.endswith(f"_khoan_{target_c}")
+                    or target_c in clauses_csv
+                    or c_num_meta == target_c
+                ):
+                    meta_matched.append(d)
+
+            if meta_matched:
+                meta_matched.sort(key=lambda d: (
+                    int(d.metadata.get("chunk_index", 0)),
+                    int(d.metadata.get("clause_part_index", 0)),
+                ))
+                for d in meta_matched:
                     d.metadata["score"] = 1.0
-                for d in others:
-                    d.metadata["score"] = 0.85
-                return prioritized + others
+                return meta_matched
+
+            # Ưu tiên 2 (tương thích dữ liệu cũ chưa có clause_id):
+            # Tìm chunk bắt đầu Khoản X và gom các chunk nối tiếp cho đến trước Khoản khác
+            clause_filtered: List[Document] = []
+            in_target_clause = False
+            for d in ordered_docs:
+                txt = d.page_content
+                if not in_target_clause:
+                    if clause_re.search(txt):
+                        in_target_clause = True
+                        d.metadata["score"] = 1.0
+                        clause_filtered.append(d)
+                else:
+                    # Nếu chunk tiếp theo bắt đầu ngay bằng một Khoản khác (!= target_c) -> dừng lại
+                    m_other = other_clause_re.search(txt)
+                    if m_other and m_other.group(1) != target_c and not txt.lstrip().startswith("["):
+                        break
+                    # Nếu sau header [...] là số khoản khác (và không có nội dung tiếp nối của target_c) -> dừng
+                    lines_after_hdr = [ln for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("[")]
+                    if lines_after_hdr and other_clause_re.match(lines_after_hdr[0]) and other_clause_re.match(lines_after_hdr[0]).group(1) != target_c:
+                        break
+                    d.metadata["score"] = 0.95
+                    clause_filtered.append(d)
+                    # Nếu ở giữa/cuối chunk này xuất hiện Khoản tiếp theo -> vẫn giữ chunk này để không mất đuôi Khoản X, rồi dừng ở chunk sau
+                    other_nums = [num for num in other_clause_re.findall(txt) if num != target_c]
+                    if other_nums and int(other_nums[-1]) > int(target_c):
+                        break
+
+            if clause_filtered:
+                return clause_filtered
 
         return ordered_docs
 
@@ -770,16 +821,22 @@ class AdvancedRetriever:
                 continue
             is_multipart = "(Phần " in d.page_content
             parent_id = m.get("parent_id")
-            if not is_multipart and not parent_id:
+            clause_id = m.get("clause_id")
+            if not is_multipart and not parent_id and not clause_id:
                 continue
 
-            # Tìm các chunk anh em có cùng parent_id (hoặc cùng file + article_number + chapter)
-            if self.vector_store_manager.is_native_chroma and parent_id and ("_dieu_" in str(parent_id) or "_sec_" in str(parent_id)):
+            # Ưu tiên mở rộng theo clause_id khi chunk gắn với một Khoản cụ thể; ngược lại mở rộng theo parent_id
+            if self.vector_store_manager.is_native_chroma and (clause_id or (parent_id and ("_dieu_" in str(parent_id) or "_sec_" in str(parent_id)))):
                 try:
                     col = self.vector_store_manager.get_collection()
                     if col is not None:
-                        res = col.get(where={"parent_id": str(parent_id)}, include=["documents", "metadatas"])
-                        for cid, txt, sib_m in zip(res.get("ids") or [], res.get("documents") or [], res.get("metadatas") or []):
+                        where_filter = {"clause_id": str(clause_id)} if clause_id else {"parent_id": str(parent_id)}
+                        res = col.get(where=where_filter, include=["documents", "metadatas"])
+                        sib_items = sorted(
+                            zip(res.get("ids") or [], res.get("documents") or [], res.get("metadatas") or []),
+                            key=lambda it: int((it[2] or {}).get("chunk_index", 0)),
+                        )
+                        for cid, txt, sib_m in sib_items:
                             sib_meta = dict(sib_m or {})
                             sib_cid = str(sib_meta.get("chunk_id") or cid)
                             if sib_cid not in existing_ids and len(extra_docs) < max_extra:

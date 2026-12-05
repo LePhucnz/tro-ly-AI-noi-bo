@@ -37,9 +37,16 @@ temp_cv/
 uploads/
 rag_upload_*/
 
-# Streamlit Cache & Telemetry
-.streamlit/
-*.streamlit
+# Frontend (ReactJS + TypeScript + Vite)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
+frontend/.env
+frontend/.env.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 
 # IDEs & Code Editors
 .vscode/

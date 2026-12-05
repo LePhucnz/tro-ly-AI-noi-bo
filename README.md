@@ -1,7 +1,7 @@
 # 🤖 Trợ lý AI Nội bộ & Sàng lọc CV Tuyển dụng (Enterprise AI Assistant & CV Screener)
 
 Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình **Clean Architecture**, tích hợp 2 phân hệ cốt lõi:
-1. **Hỏi - Đáp Tri thức Nội bộ (RAG Engine)**: Sử dụng **ChromaDB Persistent Storage**, **Multilingual Embedding (Tiếng Việt)**, **Hybrid Search (BM25 + Dense Vector)**, **Neighbor Chunk Expansion (Mở rộng ngữ cảnh liên hoàn theo Điều luật)**, **Document Ingestion Pipeline** chống nạp trùng lặp (SHA-256), bộ nhớ hội thoại (`session_id`), streaming thời gian thực qua **Server-Sent Events (SSE)** và giao diện chat **Streamlit phong cách Google Gemini**.
+1. **Hỏi - Đáp Tri thức Nội bộ (RAG Engine)**: Sử dụng **ChromaDB Persistent Storage**, **Multilingual Embedding (Tiếng Việt)**, **Hybrid Search (BM25 + Dense Vector)**, **Neighbor Chunk Expansion (Mở rộng ngữ cảnh liên hoàn theo Điều luật)**, **Document Ingestion Pipeline** chống nạp trùng lặp (SHA-256), bộ nhớ hội thoại (`session_id`), streaming thời gian thực qua **Server-Sent Events (SSE)** và giao diện chat **ReactJS + TypeScript + Tailwind CSS phong cách Google Gemini**.
 2. **Sàng lọc CV Tuyển dụng Thông minh (CV Screening Core & HR Dashboard)**: Tự động trích xuất hồ sơ ứng viên từ đa định dạng (`.pdf`, `.docx`, `.txt`, `.md`), đối chiếu đa tiêu chí có trọng số, **chống ảo giác tuyệt đối (Anti-Hallucination Guard)** bằng cách chỉ công nhận khi có bằng chứng trích xuất trực tiếp từ CV, hỗ trợ sàng lọc theo lô (**Batch Processing**), tự động xếp hạng ứng viên, sinh bản tóm tắt dành cho HR (**Executive Summary**) và gợi ý câu hỏi phỏng vấn có trọng tâm.
 
 ---
@@ -10,7 +10,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 
 ```
                                     +-----------------------------------------------+
-                                    |         Streamlit Frontend (app.py)           |
+                                    |     ReactJS + TypeScript Frontend (frontend/) |
                                     |  [💬 Hỏi đáp Gemini]    [📋 Sàng lọc CV HR]   |
                                     +-----------------------+-----------------------+
                                                             |
@@ -111,7 +111,22 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── test_memory.py                   # Kiểm thử quản lý bộ nhớ phiên & sliding window
 │   └── test_output_parser.py            # Kiểm thử trích xuất citations và định dạng SSE
 │
-├── app.py                               # Giao diện người dùng Streamlit (2 Chế độ: RAG Chat Gemini & HR CV Dashboard)
+├── frontend/                            # Giao diện ReactJS + TypeScript + Tailwind CSS (Vite)
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── Sidebar.tsx              # Thanh điều hướng Gemini-style + Slide-over Cài đặt/Tri thức/Phiên
+│   │   │   ├── ChatView.tsx             # Màn hình Hỏi - Đáp Tri thức Nội bộ (SSE Streaming & Citations)
+│   │   │   └── CVScreeningView.tsx      # Dashboard Sàng lọc CV (Batch Drag&Drop, Text, Ranking, Tóm tắt HR)
+│   │   ├── hooks/
+│   │   │   ├── useChatStream.ts         # Quản lý phiên hội thoại & SSE Streaming
+│   │   │   ├── useVectorStore.ts        # Quản lý thống kê, nạp & xóa chunks Vector DB
+│   │   │   └── useCVScreening.ts        # Quản lý tiêu chí mẫu & kết quả sàng lọc CV
+│   │   ├── services/
+│   │   │   └── api.ts                   # Lớp HTTP/SSE API Client kết nối FastAPI Backend
+│   │   └── types/
+│   │       └── api.ts                   # Định nghĩa TypeScript interfaces cho API
+│   ├── vite.config.ts                   # Cấu hình Vite & proxy /api -> http://127.0.0.1:8000
+│   └── package.json                     # Dependencies Frontend (React, TypeScript, Tailwind CSS)
 ├── server.py                            # Khởi tạo FastAPI App, CORS, Lifespan & Mount Routers
 ├── main.py                              # Điểm khởi chạy FastAPI Backend
 ├── .env                                 # Biến môi trường đang kích hoạt cục bộ
@@ -131,7 +146,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 - **Multilingual Embedding (Tiếng Việt)**: Sử dụng `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` cho độ chính xác ngữ nghĩa vượt trội.
 - **Structured Metadata Retrieval & Scope Filtering**: Tự động nhận diện truy vấn cấu trúc (`Chương`, `Điều`, `Khoản` — hỗ trợ ánh xạ hai chiều số Ả Rập ↔ số La Mã `1 ↔ I`, lọc chặt theo `clause_id` khi hỏi Khoản cụ thể, phân biệt Điều trùng số qua `parent_id`), kết hợp Dense Vector + BM25 Okapi và mở rộng chunk anh em theo `clause_id` / `parent_id`.
 - **Trình bày Markdown Pháp quy & Chống mất phần dài**: Tự động chuẩn hóa bố cục Khoản (`1.`, `2.`, ...), thụt lề Điểm (`a)`, `b)`, `c)`), loại bỏ tag phân mảnh nội bộ và chống trùng lặp theo `chunk_id` để giữ trọn nội dung các Điều nhiều phần.
-- **Quản lý Vector Chunks & Chọn Model AI trên Giao diện**: Hỗ trợ xem danh sách tệp/chunks, xóa chunks theo từng tệp hoặc từng chunk cụ thể, và chuyển đổi linh hoạt Model AI từ `.env` (`openai`, `gemini`, `mock`) hoặc **Ollama Local** ngay trên thanh sidebar Streamlit.
+- **Quản lý Vector Chunks & Chọn Model AI trên Giao diện**: Hỗ trợ xem danh sách tệp/chunks, xóa chunks theo từng tệp hoặc từng chunk cụ thể, và chuyển đổi linh hoạt Model AI từ `.env` (`openai`, `gemini`, `mock`) hoặc **Ollama Local** ngay trên thanh sidebar.
 - **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp, giữ nguyên số Điều/Khoản/Điểm gốc; từ chối lịch sự nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations** kèm `metadata` cấu trúc trong SSE).
 - **Streaming SSE**: Đẩy từng token chữ cái ra client mượt mà như ChatGPT qua giao thức Server-Sent Events.
 
@@ -154,14 +169,17 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 
 ## 🚀 Hướng dẫn Cài đặt & Khởi chạy
 
-### 1. Chuẩn bị Môi trường & Cài đặt Thư viện
+### 1. Yêu cầu Hệ thống & Cài đặt Thư viện Backend
+
+- **Backend**: Python 3.10+
+- **Frontend**: Node.js 20+ và `npm`
 
 ```bash
-# Khởi tạo môi trường ảo
+# Khởi tạo môi trường ảo Python
 python3 -m venv .venv
 source .venv/bin/activate
 
-# Cài đặt toàn bộ dependencies
+# Cài đặt toàn bộ dependencies Backend
 pip install -r requirements.txt
 
 # Thiết lập file môi trường (nếu chưa có)
@@ -182,17 +200,26 @@ uvicorn server:app --host 0.0.0.0 --port 8000 --reload
 - **ReDoc Documentation**: [http://localhost:8000/redoc](http://localhost:8000/redoc)
 - **Root Health Check**: [http://localhost:8000/](http://localhost:8000/)
 
-### 3. Khởi chạy Streamlit Frontend
+### 3. Khởi chạy ReactJS Frontend (`frontend/`)
 
 Mở một terminal mới:
 ```bash
-source .venv/bin/activate
-streamlit run app.py --server.port 8501
+cd frontend
+npm install
+npm run dev
 ```
-Truy cập giao diện tương tác tại: [http://localhost:8501](http://localhost:8501)
+Truy cập giao diện tương tác tại: [http://localhost:5173](http://localhost:5173) (Vite tự động proxy `/api` về `http://127.0.0.1:8000`).
+
+> 💡 *Khi build bản production cho Frontend:*
+> ```bash
+> cd frontend
+> npm run build
+> ```
+> *(Có thể cấu hình biến môi trường `VITE_API_URL` nếu triển khai Backend ở địa chỉ khác.)*
+>
 > 💡 *Sử dụng menu bên thanh điều hướng Sidebar để chuyển đổi linh hoạt giữa:*
-> - **Chế độ 1**: `💬 Hỏi - Đáp Tri thức Nội bộ`
-> - **Chế độ 2**: `📋 Sàng lọc CV Tuyển dụng (HR)`
+> - **Chế độ 1**: `Hỏi - Đáp Nội bộ` (kèm các panel trượt quản lý **Cơ sở tri thức**, **Phiên & Lịch sử**, **Cài đặt Model & RAG**)
+> - **Chế độ 2**: `Sàng lọc CV (HR)` (hỗ trợ kéo-thả nhiều tệp CV, xóa từng tệp/tất cả, dán text, xếp hạng & tóm tắt HR)
 
 ### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động (59 Test Cases)
 

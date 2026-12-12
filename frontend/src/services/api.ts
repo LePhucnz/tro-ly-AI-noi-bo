@@ -1,7 +1,9 @@
 import type {
+  AnalyticsPayload,
   BatchCVScreeningResponse,
   Citation,
   CVScreeningResult,
+  DatasetProfile,
   IngestResponse,
   LLMConfig,
   RAGStrategy,
@@ -160,6 +162,50 @@ export async function resetVectorStore(): Promise<{ ok: boolean; message: string
   }
 }
 
+export async function uploadAnalyticsDataset(
+  sessionId: string,
+  file: File
+): Promise<{ ok: boolean; data?: DatasetProfile; error?: string }> {
+  try {
+    const formData = new FormData();
+    formData.append('session_id', sessionId);
+    formData.append('file', file);
+    const resp = await fetch(`${API_BASE}/api/v1/analytics/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!resp.ok) {
+      let detail = await parseError(resp);
+      try {
+        const cloned = await resp.clone().json();
+        if (cloned?.message) detail = String(cloned.message);
+        else if (cloned?.detail) detail = String(cloned.detail);
+      } catch {
+        // fallback to parseError text
+      }
+      return { ok: false, error: detail };
+    }
+    const data = (await resp.json()) as DatasetProfile;
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: `Không thể tải tệp dữ liệu: ${String(err)}` };
+  }
+}
+
+export async function deleteAnalyticsDataset(
+  sessionId: string,
+  datasetId: string
+): Promise<void> {
+  try {
+    await fetch(
+      `${API_BASE}/api/v1/analytics/datasets/${encodeURIComponent(sessionId)}/${encodeURIComponent(datasetId)}`,
+      { method: 'DELETE' }
+    );
+  } catch {
+    // ignore network errors when detaching dataset
+  }
+}
+
 export async function streamChat(
   params: {
     session_id: string;
@@ -167,6 +213,7 @@ export async function streamChat(
     strategy: RAGStrategy;
     k: number;
     threshold: number;
+    dataset_id?: string | null;
   },
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal
@@ -222,7 +269,12 @@ export async function streamChat(
           const dataObj = JSON.parse(rawJson) as Record<string, unknown>;
           const evtType = (dataObj.type as string | undefined) || currentEvent;
 
-          if (evtType === 'token') {
+          if (evtType === 'analytics') {
+            onEvent({
+              event: 'analytics',
+              analytics: dataObj.analytics as AnalyticsPayload,
+            });
+          } else if (evtType === 'token') {
             onEvent({
               event: 'token',
               content: (dataObj.content as string) || '',

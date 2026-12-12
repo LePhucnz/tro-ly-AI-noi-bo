@@ -5,9 +5,11 @@ import {
   ChevronDown,
   ChevronRight,
   Compass,
+  FileSpreadsheet,
   FileText,
   ImagePlus,
   Lightbulb,
+  Loader2,
   PenLine,
   SendHorizontal,
   ShieldCheck,
@@ -16,7 +18,8 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { ChatMessage, Citation, RAGConfig, VectorStats } from '../types/api';
+import type { ChatMessage, Citation, DatasetProfile, RAGConfig, VectorStats } from '../types/api';
+import { RevenueChartPanel } from './RevenueChartPanel';
 
 const SUGGESTION_CARDS = [
   {
@@ -110,6 +113,11 @@ interface ChatViewProps {
   isStreaming: boolean;
   ragConfig: RAGConfig;
   vectorStats: VectorStats | null;
+  attachedDataset: DatasetProfile | null;
+  uploadingDataset: boolean;
+  datasetError: string | null;
+  onAttachDataset: (file: File) => Promise<void>;
+  onRemoveDataset: () => Promise<void>;
   onSendMessage: (query: string, ragConfig: RAGConfig) => Promise<void>;
   onStopStreaming: () => void;
   onOpenKnowledgeDrawer: () => void;
@@ -121,6 +129,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   isStreaming,
   ragConfig,
   vectorStats,
+  attachedDataset,
+  uploadingDataset,
+  datasetError,
+  onAttachDataset,
+  onRemoveDataset,
   onSendMessage,
   onStopStreaming,
   onOpenKnowledgeDrawer,
@@ -130,6 +143,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showTopBanner, setShowTopBanner] = useState(true);
   const [showNoticeCard, setShowNoticeCard] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const datasetInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -141,6 +155,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const text = input;
     setInput('');
     await onSendMessage(text, ragConfig);
+  };
+
+  const handleDatasetFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await onAttachDataset(file);
   };
 
   return (
@@ -279,18 +300,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                     <div className="flex-1 min-w-0">
                       {msg.role === 'user' ? (
-                        <div className="inline-block rounded-3xl bg-[#F0F4F9] px-5 py-3 text-[15px] text-[#1F1F1F] leading-relaxed">
-                          {msg.content}
+                        <div className="inline-flex flex-col gap-1.5 rounded-3xl bg-[#F0F4F9] px-5 py-3 text-[15px] text-[#1F1F1F] leading-relaxed">
+                          {msg.attachmentName && (
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#0B57D0]">
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                              {msg.attachmentName}
+                            </span>
+                          )}
+                          <span>{msg.content}</span>
                         </div>
                       ) : (
                         <div className="text-[15px] text-[#1F1F1F]">
+                          {msg.analytics && <RevenueChartPanel analytics={msg.analytics} />}
+
                           {msg.error ? (
                             <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
                               ⚠️ {msg.error}
                             </div>
-                          ) : !msg.content && isLastAssistant && isStreaming ? (
+                          ) : !msg.content && !msg.analytics && isLastAssistant && isStreaming ? (
                             <div className="text-[#5F6368] text-sm italic">
-                              Đang tra cứu cơ sở tri thức nội bộ...
+                              Đang phân tích dữ liệu và tra cứu tri thức nội bộ...
                             </div>
                           ) : (
                             <div className="markdown-body">
@@ -318,15 +347,98 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* Bottom Gemini Pill Input Bar */}
       <div className="shrink-0 bg-white px-5 pt-2 pb-3">
         <form onSubmit={(e) => void handleSubmit(e)} className="max-w-[830px] mx-auto w-full">
+          {/* Input ẩn cho tệp doanh thu .xlsx/.csv */}
+          <input
+            ref={datasetInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={(e) => void handleDatasetFileChange(e)}
+            className="hidden"
+          />
+
+          {/* Thông báo lỗi tải tệp nếu có */}
+          {datasetError && (
+            <div className="mb-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 flex items-center justify-between gap-2">
+              <span>⚠️ {datasetError}</span>
+            </div>
+          )}
+
+          {/* Thanh hiển thị tệp doanh thu đang đính kèm + gợi ý câu hỏi nhanh */}
+          {attachedDataset && (
+            <div className="mb-2.5 rounded-2xl border border-[#D3E3FD] bg-[#F8FAFD] px-4 py-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F0FE] text-[#0B57D0] px-2.5 py-1 font-semibold">
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    {attachedDataset.file_name}
+                  </span>
+                  <span className="text-[#444746]">
+                    {attachedDataset.row_count.toLocaleString('vi-VN')} dòng •{' '}
+                    {attachedDataset.primary_metric_label || 'Tổng'}:{' '}
+                    <strong className="text-[#1F1F1F]">
+                      {attachedDataset.formatted_total_revenue}
+                    </strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onRemoveDataset()}
+                  title="Gỡ tệp dữ liệu khỏi phiên chat"
+                  className="p-1 rounded-full text-[#5F6368] hover:bg-[#E1E3E1] hover:text-[#1F1F1F] transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {attachedDataset.suggested_questions.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {attachedDataset.suggested_questions.map((q, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => void onSendMessage(q, ragConfig)}
+                      className="text-left text-[11px] rounded-full border border-[#D3E3FD] bg-white hover:bg-[#E8F0FE] text-[#0B57D0] px-3 py-1 transition-colors disabled:opacity-50"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center gap-2 rounded-full bg-[#F0F4F9] focus-within:bg-[#E9EEF6] px-6 py-3.5 transition-colors">
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={isStreaming}
-              placeholder="Nhập câu hỏi tại đây"
+              placeholder={
+                attachedDataset
+                  ? `Đặt câu hỏi phân tích cho "${attachedDataset.file_name}" (hoặc hỏi quy chế nội bộ)...`
+                  : 'Nhập câu hỏi hoặc đính kèm tệp doanh thu (.xlsx, .csv)...'
+              }
               className="flex-1 bg-transparent text-[15px] text-[#1F1F1F] placeholder:text-[#5F6368] focus:outline-none disabled:opacity-60"
             />
+
+            <button
+              type="button"
+              onClick={() => datasetInputRef.current?.click()}
+              disabled={uploadingDataset || isStreaming}
+              title="Đính kèm tệp dữ liệu doanh thu (.xlsx, .csv) để phân tích & vẽ biểu đồ"
+              className={`p-2 rounded-full transition-colors ${
+                attachedDataset
+                  ? 'bg-[#D3E3FD] text-[#0B57D0] hover:bg-[#C2D7FC]'
+                  : 'text-[#444746] hover:bg-[#DDE3EA]'
+              } disabled:opacity-50`}
+            >
+              {uploadingDataset ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-5 h-5 stroke-[1.75]" />
+              )}
+            </button>
 
             <button
               type="button"

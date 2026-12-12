@@ -1,62 +1,63 @@
-# 🤖 Trợ lý AI Nội bộ & Sàng lọc CV Tuyển dụng (Enterprise AI Assistant & CV Screener)
+# 🤖 Trợ lý AI Nội bộ, Phân tích Dữ liệu & Sàng lọc CV Tuyển dụng (Enterprise AI Assistant, Data Analytics & CV Screener)
 
-Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình **Clean Architecture**, tích hợp 2 phân hệ cốt lõi:
+Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình **Clean Architecture**, tích hợp 3 phân hệ cốt lõi:
 1. **Hỏi - Đáp Tri thức Nội bộ (RAG Engine)**: Sử dụng **ChromaDB Persistent Storage**, **Multilingual Embedding (Tiếng Việt)**, **Hybrid Search (BM25 + Dense Vector)**, **Neighbor Chunk Expansion (Mở rộng ngữ cảnh liên hoàn theo Điều luật)**, **Document Ingestion Pipeline** chống nạp trùng lặp (SHA-256), bộ nhớ hội thoại (`session_id`), streaming thời gian thực qua **Server-Sent Events (SSE)** và giao diện chat **ReactJS + TypeScript + Tailwind CSS phong cách Google Gemini**.
-2. **Sàng lọc CV Tuyển dụng Thông minh (CV Screening Core & HR Dashboard)**: Tự động trích xuất hồ sơ ứng viên từ đa định dạng (`.pdf`, `.docx`, `.txt`, `.md`), đối chiếu đa tiêu chí có trọng số, **chống ảo giác tuyệt đối (Anti-Hallucination Guard)** bằng cách chỉ công nhận khi có bằng chứng trích xuất trực tiếp từ CV, hỗ trợ sàng lọc theo lô (**Batch Processing**), tự động xếp hạng ứng viên, sinh bản tóm tắt dành cho HR (**Executive Summary**) và gợi ý câu hỏi phỏng vấn có trọng tâm.
+2. **Phân tích Dữ liệu Doanh thu / Bảng lương & Biểu đồ Trực quan (Data Analytics Engine)**: Cho phép tải trực tiếp tệp dữ liệu `.xlsx`, `.xls`, `.csv` vào khung chat theo từng phiên (`session_id`), tự động nhận diện tiêu đề gộp 2 tầng, đánh giá công thức Excel không có cache (`=SUM`, `=SUMIF`, `=ROUND`, tham chiếu liên sheet), tính các chỉ số KPI tổng kết, xếp hạng Top N, lọc điều kiện, đính chính cột thiếu và sinh biểu đồ tương tác (**Cột, Đường, Tròn** bằng Recharts) ngay trong câu trả lời qua sự kiện SSE `analytics`.
+3. **Sàng lọc CV Tuyển dụng Thông minh (CV Screening Core & HR Dashboard)**: Tự động trích xuất hồ sơ ứng viên từ đa định dạng (`.pdf`, `.docx`, `.txt`, `.md`), đối chiếu đa tiêu chí có trọng số, **chống ảo giác tuyệt đối (Anti-Hallucination Guard)** bằng cách chỉ công nhận khi có bằng chứng trích xuất trực tiếp từ CV, hỗ trợ sàng lọc theo lô (**Batch Processing**), tự động xếp hạng ứng viên, sinh bản tóm tắt dành cho HR (**Executive Summary**) và gợi ý câu hỏi phỏng vấn có trọng tâm.
 
 ---
 
 ## 🏗️ Kiến trúc Tổng thể Hệ thống (Clean Architecture)
 
 ```
-                                    +-----------------------------------------------+
-                                    |     ReactJS + TypeScript Frontend (frontend/) |
-                                    |  [💬 Hỏi đáp Gemini]    [📋 Sàng lọc CV HR]   |
-                                    +-----------------------+-----------------------+
-                                                            |
-                                                            | HTTP REST / SSE (EventSource)
-                                                          
-                                                            v
+                                    +-------------------------------------------------------------------+
+                                    |     ReactJS + TypeScript Frontend (frontend/)                     |
+                                    |  [💬 Hỏi đáp Gemini & 📊 Phân tích Dữ liệu (Recharts)]           |
+                                    |  [📋 Sàng lọc CV HR Dashboard]                                    |
+                                    +---------------------------------+---------------------------------+
+                                                                      |
+                                                                      | HTTP REST / SSE (EventSource)
+                                                                      v
 +-----------------------------------------------------------------------------------------------------------------------+
 | FastAPI API Layer (server.py / main.py / api/)                                                                        |
 |                                                                                                                       |
-|  [POST /api/v1/chat/stream]     [POST /api/v1/documents/upload]     [POST /api/v1/cv/screen] (Batch)                 |
-|  [POST /api/v1/chat]            [GET /api/v1/documents/stats]       [POST /api/v1/cv/screen-text]                    |
-|  [GET /api/v1/sessions]         [GET/DELETE /api/v1/documents/chunks] [GET /api/v1/cv/sample-criteria]               |
-|  [GET/POST /api/v1/llm/config]  [POST /api/v1/documents/reset]                                                       |
+|  [POST /api/v1/chat/stream]     [POST /api/v1/analytics/upload]     [POST /api/v1/cv/screen] (Batch)                 |
+|  [POST /api/v1/chat]            [POST /api/v1/analytics/analyze]    [POST /api/v1/cv/screen-text]                    |
+|  [GET /api/v1/sessions]         [GET/DEL /api/v1/analytics/datasets/{session_id}] [GET /api/v1/cv/sample-criteria]    |
+|  [GET/POST /api/v1/llm/config]  [POST /api/v1/documents/upload | GET /stats | GET/DEL /chunks | POST /reset]         |
 |               |                                |                                   |                                  |
 +---------------|--------------------------------|-----------------------------------|----------------------------------+
                 |                                |                                   |
                 v                                v                                   v
 +-------------------------------+   +---------------------------+   +---------------------------------------------------+
-| TẦNG RAG CHAT & COORDINATOR   |   | TẦNG XỬ LÝ TÀI LIỆU       |   | TẦNG SÀNG LỌC CV TUYỂN DỤNG (CV Screening Core)  |
+| TẦNG CHAT, ROUTER & ANALYTICS |   | TẦNG XỬ LÝ TÀI LIỆU       |   | TẦNG SÀNG LỌC CV TUYỂN DỤNG (CV Screening Core)  |
 | (services/ & rag/)            |   | (documents/)              |   | (services/cv_screener.py & core/cv_schemas.py)   |
 |                               |   |                           |   |                                                   |
 | +---------------------------+ |   | +-----------------------+ |   | +-----------------------------------------------+ |
 | | RAGCoordinator            | |   | | Loader Factory        | |   | | CVPreprocessor                                | |
-| | - MemoryManager (Sessions)| |   | | (.pdf/.docx/.txt/     | |   | | - Đọc tệp/text, chuẩn hóa & phân loại mục     | |
-| | - OutputParser (Citations)| |   | |  .csv/.md)            | |   | +-----------------------+-----------------------+ |
-| +-------------+-------------+ |   | +-----------+-----------+ |   |                         |                         |
-|               |               |   |             |             |   |                         v                         |
-|               v               |   |             v             |   | +-----------------------------------------------+ |
-| +---------------------------+ |   | +-----------------------+ |   | | CVExtractor                                   | |
-| | CleanRAGCore              | |   | | TextCleaner           | |   | | - Bóc tách Info, Skills, Exp, Edu             | |
-| | - AntiHallucinationPrompt | |   | | - Xóa Header/Footer   | |   | +-----------------------+-----------------------+ |
-| | - LLM Streaming (Gemini)  | |   | +-----------+-----------+ |   |                         |                         |
-| +-------------+-------------+ |   |             |             |   |                         v                         |
-|               |               |   |             v             |   | +-----------------------------------------------+ |
-|               v               |   | +-----------------------+ |   | | CVScorer (Anti-Hallucination Guard)           | |
-| +---------------------------+ |   | | Splitter (1000/200)   | |   | | - Đối chiếu JobCriteria, tính điểm trọng số   | |
-| | AdvancedRetriever         | |   | | - SHA-256 Hasher      | |   | | - Bắt buộc bằng chứng trích xuất từ CV        | |
-| | (Similarity/Hybrid/MMR)   | |   | | - Deduplication       | |   | +-----------------------+-----------------------+ |
-| +-------------+-------------+ |   | +-----------+-----------+ |   |                         |                         |
-|               |               |   |             |             |   |                         v                         |
-|               v               |   |             v             |   | +-----------------------------------------------+ |
-| +---------------------------+ |   | +-----------------------+ |   | | CVSummarizer                                  | |
-| | ChromaVectorStoreManager  |<----+ | IngestionPipeline     | |   | | - Sinh tóm tắt HR, điểm mạnh, điểm thiếu      | |
-| | (Persistent tại ./data)   | |   | (Nạp vào ChromaDB)      | |   | | - Gợi ý câu hỏi phỏng vấn đào sâu             | |
-| +---------------------------+ |   +---------------------------+   | +-----------------------------------------------+ |
-+-------------------------------+                                   +---------------------------------------------------+
+| | - Intent Router           | |   | | (.pdf/.docx/.txt/     | |   | | - Đọc tệp/text, chuẩn hóa & phân loại mục     | |
+| |   (RAG vs Analytics)      | |   | |  .csv/.md)            | |   | +-----------------------+-----------------------+ |
+| | - MemoryManager (Sessions)| |   | +-----------+-----------+ |   |                         |                         |
+| | - OutputParser (Citations)| |   |             |             |   |                         v                         |
+| +------+-------------+------+ |   |             v             |   | +-----------------------------------------------+ |
+|        |             |        |   | +-----------------------+ |   | | CVExtractor                                   | |
+|        |             +------->|   | | TextCleaner & Hasher  | |   | | - Bóc tách Info, Skills, Exp, Edu             | |
+|        |   (Analytics Stream) |   | | - SHA-256 & Dedup     | |   | +-----------------------+-----------------------+ |
+|        |   RevenueAnalyticsSvc|   | +-----------+-----------+ |   |                         |                         |
+|        |   - ExcelFormulaEval |   |             |             |   |                         v                         |
+|        |   - DatasetStore     |   |             v             |   | +-----------------------------------------------+ |
+|        v                      |   | +-----------------------+ |   | | CVScorer (Anti-Hallucination Guard)           | |
+| +---------------------------+ |   | | Splitter & Ingestion  | |   | | - Đối chiếu JobCriteria, tính điểm trọng số   | |
+| | CleanRAGCore & Retriever  | |   | | - Nạp vào ChromaDB    | |   | | - Bắt buộc bằng chứng trích xuất từ CV        | |
+| | (Hybrid BM25 + Vector)    |<----+ +-----------------------+ |   | +-----------------------+-----------------------+ |
+| +-------------+-------------+ |                               |   |                         |                         |
+|               |               |                               |   |                         v                         |
+|               v               |                               |   | +-----------------------------------------------+ |
+| +---------------------------+ |                               |   | | CVSummarizer                                  | |
+| | ChromaVectorStoreManager  | |                               |   | | - Sinh tóm tắt HR, điểm mạnh, điểm thiếu      | |
+| | (Persistent tại ./data)   | |                               |   | | - Gợi ý câu hỏi phỏng vấn đào sâu             | |
+| +---------------------------+ |                               |   | +-----------------------------------------------+ |
++-------------------------------+                               +---+---------------------------------------------------+
 ```
 
 ---
@@ -66,9 +67,10 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ```text
 ├── core/                                # Cấu hình tập trung & Schemas dữ liệu chuẩn
 │   ├── __init__.py
+│   ├── analytics_schemas.py             # Schemas: DatasetProfile, KPIMetric, ChartSpec, AnalyticsPayload
 │   ├── config.py                        # Pydantic Settings đọc biến môi trường từ .env
 │   ├── cv_schemas.py                    # Schemas: JobCriteria, Profile, CriterionEvaluation, CVScreeningResult
-│   └── exceptions.py                    # Phân cấp Domain Exceptions: RAG & CV Screening
+│   └── exceptions.py                    # Phân cấp Domain Exceptions: RAG, Analytics & CV Screening
 │
 ├── documents/                           # Pipeline nạp, băm mã & tiền xử lý tài liệu
 │   ├── __init__.py
@@ -88,6 +90,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │
 ├── api/                                 # Tầng giao tiếp HTTP & Server-Sent Events (FastAPI)
 │   ├── __init__.py
+│   ├── analytics_routes.py              # Router Phân tích Dữ liệu: /analytics/upload, /datasets, /analyze
 │   ├── routes.py                        # Router Hỏi - Đáp: /chat, /chat/stream, /sessions
 │   ├── ingest_routes.py                 # Router Quản lý Tài liệu: /documents/upload, /stats, /reset
 │   ├── cv_routes.py                     # Router Sàng lọc CV: /cv/screen (Batch), /cv/screen-text, /cv/sample-criteria
@@ -96,12 +99,16 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ├── services/                            # Tầng nghiệp vụ điều phối phiên & logic nghiệp vụ
 │   ├── __init__.py
 │   ├── cv_screener.py                   # CV Screening Core: CVExtractor, CVScorer, CVSummarizer, CVScreeningService
+│   ├── excel_formula_evaluator.py       # Đọc metadata Excel gộp ô & đánh giá công thức không có cache (=SUM, =SUMIF, =ROUND)
 │   ├── memory.py                        # MemoryManager: Quản lý lịch sử hội thoại, Sliding Window
-│   ├── output_parser.py                 # Bóc tách câu trả lời và danh sách Source Citations
-│   ├── rag_coordinator.py               # Bộ điều phối chính kết nối Memory, RAG Core & SSE
-│   └── rag_core_interface.py            # Interface chuẩn BaseRAGCore & DefaultInternalRAGCore fallback
+│   ├── output_parser.py                 # Bóc tách câu trả lời, Source Citations & SSE event analytics
+│   ├── rag_coordinator.py               # Bộ điều phối chính: Intent Router (RAG vs Analytics), Memory & SSE
+│   ├── rag_core_interface.py            # Interface chuẩn BaseRAGCore & DefaultInternalRAGCore fallback
+│   ├── revenue_analytics.py             # Engine Phân tích Dữ liệu Doanh thu / Bảng lương & Sinh KPI/Biểu đồ
+│   └── revenue_dataset_store.py         # Lưu trữ an toàn DataFrame/DatasetProfile theo từng session_id
 │
-├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (59 test cases)
+├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (73 test cases)
+│   ├── test_revenue_analytics.py        # Kiểm thử Parser số/ngày, công thức Excel, bảng lương gộp, Ecommerce 5Q & Analytics API
 │   ├── test_rag_advanced.py             # Kiểm thử Structural Chunking, Retrieval Chương/Điều/Khoản, Token Budget & SSE
 │   ├── test_cv_api.py                   # Kiểm thử các API Endpoints Sàng lọc CV (Batch ranking, upload, validation)
 │   ├── test_cv_screening.py             # Kiểm thử phân hệ Sàng lọc CV, Chống ảo giác & Báo cáo HR
@@ -115,20 +122,23 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── Sidebar.tsx              # Thanh điều hướng Gemini-style + Slide-over Cài đặt/Tri thức/Phiên
-│   │   │   ├── ChatView.tsx             # Màn hình Hỏi - Đáp Tri thức Nội bộ (SSE Streaming & Citations)
+│   │   │   ├── ChatView.tsx             # Màn hình Hỏi - Đáp Tri thức Nội bộ & Đính kèm tệp Excel/CSV
+│   │   │   ├── RevenueChartPanel.tsx    # Hiển thị KPI Cards, Biểu đồ Recharts (Bar/Line/Pie), Bảng chi tiết & Ghi chú
 │   │   │   └── CVScreeningView.tsx      # Dashboard Sàng lọc CV (Batch Drag&Drop, Text, Ranking, Tóm tắt HR)
 │   │   ├── hooks/
-│   │   │   ├── useChatStream.ts         # Quản lý phiên hội thoại & SSE Streaming
+│   │   │   ├── useChatStream.ts         # Quản lý phiên hội thoại, dataset_id & SSE Streaming
 │   │   │   ├── useVectorStore.ts        # Quản lý thống kê, nạp & xóa chunks Vector DB
 │   │   │   └── useCVScreening.ts        # Quản lý tiêu chí mẫu & kết quả sàng lọc CV
 │   │   ├── services/
 │   │   │   └── api.ts                   # Lớp HTTP/SSE API Client kết nối FastAPI Backend
 │   │   └── types/
-│   │       └── api.ts                   # Định nghĩa TypeScript interfaces cho API
+│   │       └── api.ts                   # Định nghĩa TypeScript interfaces cho API (Chat, Analytics, CV)
 │   ├── vite.config.ts                   # Cấu hình Vite & proxy /api -> http://127.0.0.1:8000
-│   └── package.json                     # Dependencies Frontend (React, TypeScript, Tailwind CSS)
+│   └── package.json                     # Dependencies Frontend (React, TypeScript, Tailwind CSS, Recharts)
+├── docs_sample/
+│   └── doanh_thu_mau_2025.csv           # Tệp dữ liệu doanh thu mẫu phục vụ kiểm thử phân tích
 ├── server.py                            # Khởi tạo FastAPI App, CORS, Lifespan & Mount Routers
-├── main.py                              # Điểm khởi chạy FastAPI Backend
+├── main.py                              # Điểm khởi chạy FastAPI Backend (Uvicorn port 8000, reload=True)
 ├── .env                                 # Biến môi trường đang kích hoạt cục bộ
 ├── .env.example                         # Tệp cấu hình mẫu cho dự án
 ├── requirements.txt                     # Danh sách thư viện phụ thuộc
@@ -150,7 +160,14 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 - **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp, giữ nguyên số Điều/Khoản/Điểm gốc; từ chối lịch sự nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations** kèm `metadata` cấu trúc trong SSE).
 - **Streaming SSE**: Đẩy từng token chữ cái ra client mượt mà như ChatGPT qua giao thức Server-Sent Events.
 
-### 2. Phân hệ Sàng lọc CV Tuyển dụng (CV Screening Core)
+### 2. Phân hệ Phân tích Dữ liệu Doanh thu, Bảng lương & Biểu đồ Trực quan (Data Analytics Core)
+- **Tải tệp trực tiếp trong khung chat**: Hỗ trợ tải tệp `.xlsx`, `.xls`, `.csv` gắn theo `session_id` (lưu tách biệt theo phiên trong `SessionDatasetStore`) và gợi ý sẵn các câu hỏi phân tích phù hợp với dữ liệu thực tế.
+- **Đọc Excel thông minh & Đánh giá công thức không có cache**: Tự dò dòng tiêu đề chính xác, hỗ trợ **tiêu đề gộp 2 tầng** (như `PHỤ CẤP`, `CÁC KHOẢN TRỪ`), tự tính công thức Excel (`=SUM`, `=SUMIF`, `=ROUND`, tham chiếu liên sheet) qua `excel_formula_evaluator.py`, tách nhóm `Bộ phận` từ dòng tổng nhóm và loại bỏ dòng tổng/ghi chú cuối bảng để **tránh cộng trùng (double counting)**.
+- **Chuẩn hóa số Việt Nam/Quốc tế & Bảo toàn đơn vị gốc**: Phân biệt dấu phân cách hàng nghìn (`.`) và dấu thập phân trong chuỗi số tiếng Việt/quốc tế; giữ nguyên đơn vị thực tế của tệp (chỉ hiển thị `VNĐ` khi dữ liệu hoặc tiêu đề cột có ngữ cảnh tiền tệ).
+- **Intent Router phân tách Quy chế vs Phân tích Số liệu**: Khi đang gắn `dataset_id` trong phiên chat, `RAGCoordinator` tự động nhận diện câu hỏi về Quy chế/Điều khoản để đưa về `CleanRAGCore`, còn câu hỏi phân tích số liệu/biểu đồ được điều phối về `RevenueAnalyticsService`.
+- **Tổng hợp KPI, Xếp hạng & Biểu đồ Recharts tương tác**: Hỗ trợ xếp hạng Top N toàn kỳ, gom nhóm Top + `"Khác"`, lọc điều kiện `= 0`, so sánh trực tiếp cặp đối tượng/nhân sự, đính chính rõ các cột không có trong tệp (`data_notes`), và render **KPI Cards + Biểu đồ Cột / Đường / Tròn đa chuỗi (`Recharts`) + Bảng chi tiết** ngay trong tin nhắn trả lời qua sự kiện SSE `analytics`.
+
+### 3. Phân hệ Sàng lọc CV Tuyển dụng (CV Screening Core)
 - **Đọc đa định dạng**: Đọc sạch sẽ `.pdf`, `.docx`, `.txt`, `.md` qua `DocumentLoaderFactory`.
 - **Trích xuất thông tin có cấu trúc**: Bóc tách họ tên, email, số điện thoại, địa điểm, liên kết GitHub/LinkedIn, kinh nghiệm làm việc, học vấn và danh mục kỹ năng.
 - **Chấm điểm theo trọng số & Chống ảo giác (Anti-Hallucination Guard)**:
@@ -189,7 +206,7 @@ cp .env.example .env
 ### 2. Khởi chạy FastAPI Backend Service
 
 ```bash
-# Chạy trực tiếp qua script main.py (khuyến nghị):
+# Chạy trực tiếp qua script main.py (khuyến nghị, đã bật sẵn reload=True):
 python3 main.py
 
 # Hoặc chạy bằng uvicorn:
@@ -221,7 +238,7 @@ Truy cập giao diện tương tác tại: [http://localhost:5173](http://localh
 > - **Chế độ 1**: `Hỏi - Đáp Nội bộ` (kèm các panel trượt quản lý **Cơ sở tri thức**, **Phiên & Lịch sử**, **Cài đặt Model & RAG**)
 > - **Chế độ 2**: `Sàng lọc CV (HR)` (hỗ trợ kéo-thả nhiều tệp CV, xóa từng tệp/tất cả, dán text, xếp hạng & tóm tắt HR)
 
-### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động (59 Test Cases)
+### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động (73 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v
@@ -301,6 +318,27 @@ curl http://localhost:8000/api/v1/llm/config
 curl -X POST "http://localhost:8000/api/v1/llm/config" \
   -H "Content-Type: application/json" \
   -d '{"llm_provider": "ollama", "llm_model_name": "qwen2.5:latest", "save_to_env": true}'
+```
+
+### 8. Phân tích Dữ liệu Doanh thu / Bảng lương & Biểu đồ (`POST /api/v1/analytics/upload`, `/analyze`, `/datasets/{session_id}`)
+```bash
+# 1. Tải tệp dữ liệu (.xlsx/.csv) vào phiên chat
+curl -X POST "http://localhost:8000/api/v1/analytics/upload" \
+  -F "session_id=user-session-01" \
+  -F "file=@./docs_sample/doanh_thu_mau_2025.csv"
+
+# 2. Xem hoặc gỡ dataset đang gắn trong phiên
+curl http://localhost:8000/api/v1/analytics/datasets/user-session-01
+# curl -X DELETE "http://localhost:8000/api/v1/analytics/datasets/user-session-01/<dataset_id>"
+
+# 3. Phân tích đồng bộ ngoài luồng chat (hoặc truyền thêm "dataset_id" vào POST /api/v1/chat/stream)
+curl -X POST "http://localhost:8000/api/v1/analytics/analyze" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "session_id": "user-session-01",
+    "dataset_id": "<dataset_id>",
+    "query": "Tổng kết doanh thu theo từng tháng và top sản phẩm cao nhất"
+  }'
 ```
 
 ---

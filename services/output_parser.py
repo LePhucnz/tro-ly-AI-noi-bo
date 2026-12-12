@@ -190,6 +190,14 @@ class RAGOutputParser:
         }
 
     @classmethod
+    def format_analytics_event(cls, analytics: Dict[str, Any]) -> Dict[str, Any]:
+        """Tạo payload SSE chứa KPI tổng kết và cấu trúc biểu đồ trực quan."""
+        return {
+            "type": "analytics",
+            "analytics": analytics,
+        }
+
+    @classmethod
     def format_done_event(
         cls,
         session_id: str,

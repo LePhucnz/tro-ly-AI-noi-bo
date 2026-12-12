@@ -378,6 +378,64 @@ class CVScoringError(CVScreeningError):
 
 
 # ============================================================================
+# Nhóm 6: Ngoại lệ Phân tích Dữ liệu Doanh thu (Revenue Analytics Domain)
+# ============================================================================
+
+class AnalyticsError(BaseRAGException):
+    """Lỗi chung phát sinh trong phân hệ Phân tích Dữ liệu Doanh thu."""
+
+    def __init__(
+        self,
+        message: str,
+        error_code: str = "ANALYTICS_ERROR",
+        status_code: int = 400,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message, error_code=error_code, status_code=status_code, details=details)
+
+
+class InvalidDatasetError(AnalyticsError):
+    """Lỗi khi tệp dữ liệu doanh thu không hợp lệ, rỗng hoặc không có cột doanh thu."""
+
+    def __init__(
+        self,
+        reason: str,
+        file_name: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        file_info = f" '{file_name}'" if file_name else ""
+        message = f"Tệp dữ liệu doanh thu{file_info} không hợp lệ: {reason}"
+        det = details or {}
+        det.update({"file_name": file_name, "reason": reason})
+        super().__init__(
+            message=message,
+            error_code="INVALID_DATASET",
+            status_code=422,
+            details=det,
+        )
+
+
+class DatasetNotFoundError(AnalyticsError):
+    """Lỗi khi không tìm thấy dataset theo mã dataset_id trong phiên hiện tại."""
+
+    def __init__(
+        self,
+        dataset_id: str,
+        session_id: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        message = f"Không tìm thấy tệp dữ liệu (dataset_id='{dataset_id}') trong phiên hội thoại."
+        det = details or {}
+        det.update({"dataset_id": dataset_id, "session_id": session_id})
+        super().__init__(
+            message=message,
+            error_code="DATASET_NOT_FOUND",
+            status_code=404,
+            details=det,
+        )
+
+
+# ============================================================================
 # FastAPI Exception Handler Registration Helper
 # ============================================================================
 

@@ -42,6 +42,11 @@ class ChatRequest(BaseModel):
         le=1.0,
         description="Ngưỡng điểm tương đồng tối thiểu (áp dụng khi chọn chiến lược threshold)",
     )
+    dataset_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="Mã tệp dữ liệu doanh thu (.xlsx/.csv) đang đính kèm trong phiên (tuỳ chọn)",
+    )
 
 
 class ChatNonStreamingResponse(BaseModel):
@@ -50,6 +55,7 @@ class ChatNonStreamingResponse(BaseModel):
     answer: str
     citations: List[Dict[str, Any]]
     strategy: str
+    analytics: Optional[Dict[str, Any]] = None
 
 
 class SessionMessageSchema(BaseModel):
@@ -58,6 +64,7 @@ class SessionMessageSchema(BaseModel):
     content: str
     timestamp: float
     citations: Optional[List[Dict[str, Any]]] = None
+    analytics: Optional[Dict[str, Any]] = None
 
 
 class SessionHistoryResponse(BaseModel):

@@ -29,6 +29,7 @@ from core.config import get_settings
 from services.memory import get_memory_manager
 from services.rag_coordinator import RAGCoordinator
 from services.rag_core_interface import get_rag_core
+from services.revenue_dataset_store import get_dataset_store
 
 logger = logging.getLogger("api_routes")
 router = APIRouter(prefix="/api/v1", tags=["RAG Assistant & Streaming"])
@@ -75,6 +76,7 @@ async def chat_stream_endpoint(
                 strategy=payload.strategy,
                 k=payload.k,
                 threshold=payload.threshold,
+                dataset_id=payload.dataset_id,
             ):
                 # Kiểm tra nếu client đã ngắt kết nối đột ngột
                 if await request.is_disconnected():
@@ -130,6 +132,7 @@ async def chat_sync_endpoint(payload: ChatRequest) -> ChatNonStreamingResponse:
         strategy=payload.strategy,
         k=payload.k,
         threshold=payload.threshold,
+        dataset_id=payload.dataset_id,
     )
     return ChatNonStreamingResponse(**result)
 
@@ -169,6 +172,7 @@ async def get_session_history(session_id: str) -> SessionHistoryResponse:
                 content=m.content,
                 timestamp=m.timestamp,
                 citations=m.citations,
+                analytics=m.analytics,
             )
             for m in history
         ],
@@ -185,6 +189,7 @@ async def clear_session(session_id: str) -> ClearSessionResponse:
     """Xóa bỏ phiên làm việc khỏi bộ nhớ RAM."""
     memory = get_memory_manager()
     cleared = memory.clear_session(session_id)
+    get_dataset_store().clear_session_datasets(session_id)
     return ClearSessionResponse(
         session_id=session_id,
         cleared=cleared,

@@ -19,15 +19,19 @@ class ChatMessage(BaseModel):
     content: str
     timestamp: float = Field(default_factory=time.time)
     citations: Optional[List[Dict[str, Any]]] = None
+    analytics: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        """Chuyển đổi sang dict định dạng chuẩn."""
-        return {
+        """Chuyển đổi sang dict định dạng chuẩn (chỉ gắn analytics khi có dữ liệu biểu đồ gọn nhẹ)."""
+        data: Dict[str, Any] = {
             "role": self.role,
             "content": self.content,
             "timestamp": self.timestamp,
             "citations": self.citations or [],
         }
+        if self.analytics is not None:
+            data["analytics"] = self.analytics
+        return data
 
 
 class MemoryManager:
@@ -58,12 +62,14 @@ class MemoryManager:
         session_id: str,
         content: str,
         citations: Optional[List[Dict[str, Any]]] = None,
+        analytics: Optional[Dict[str, Any]] = None,
     ) -> ChatMessage:
-        """Thêm câu trả lời của trợ lý kèm nguồn tham khảo."""
+        """Thêm câu trả lời của trợ lý kèm nguồn tham khảo và dữ liệu biểu đồ gọn nhẹ (nếu có)."""
         msg = ChatMessage(
             role="assistant",
             content=content.strip(),
             citations=citations or [],
+            analytics=analytics,
         )
         with self._lock:
             if session_id not in self._storage:

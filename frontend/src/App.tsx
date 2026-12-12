@@ -72,6 +72,11 @@ export default function App() {
             isStreaming={chat.isStreaming}
             ragConfig={ragConfig}
             vectorStats={vectorStore.stats}
+            attachedDataset={chat.attachedDataset}
+            uploadingDataset={chat.uploadingDataset}
+            datasetError={chat.datasetError}
+            onAttachDataset={chat.attachDataset}
+            onRemoveDataset={chat.removeDataset}
             onSendMessage={chat.sendMessage}
             onStopStreaming={chat.stopStreaming}
             onOpenKnowledgeDrawer={() => setActiveDrawer('knowledge')}

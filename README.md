@@ -134,11 +134,16 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   │   └── types/
 │   │       └── api.ts                   # Định nghĩa TypeScript interfaces cho API (Chat, Analytics, CV)
 │   ├── vite.config.ts                   # Cấu hình Vite & proxy /api -> http://127.0.0.1:8000
+│   ├── Dockerfile                       # Multi-stage build ReactJS + Nginx reverse proxy SSE
+│   ├── nginx.conf                       # Cấu hình Nginx SPA + reverse proxy /api -> backend:8000
 │   └── package.json                     # Dependencies Frontend (React, TypeScript, Tailwind CSS, Recharts)
 ├── docs_sample/
 │   └── doanh_thu_mau_2025.csv           # Tệp dữ liệu doanh thu mẫu phục vụ kiểm thử phân tích
 ├── server.py                            # Khởi tạo FastAPI App, CORS, Lifespan & Mount Routers
 ├── main.py                              # Điểm khởi chạy FastAPI Backend (Uvicorn port 8000, reload=True)
+├── Dockerfile.backend                   # Image FastAPI Backend (Python 3.11-slim + PyTorch CPU)
+├── docker-compose.yml                   # Điều phối backend (8000), frontend (5173) & ollama tùy chọn
+├── .dockerignore                        # Loại trừ .env, .venv, data/, node_modules khi build Docker
 ├── .env                                 # Biến môi trường đang kích hoạt cục bộ
 ├── .env.example                         # Tệp cấu hình mẫu cho dự án
 ├── requirements.txt                     # Danh sách thư viện phụ thuộc
@@ -238,7 +243,30 @@ Truy cập giao diện tương tác tại: [http://localhost:5173](http://localh
 > - **Chế độ 1**: `Hỏi - Đáp Nội bộ` (kèm các panel trượt quản lý **Cơ sở tri thức**, **Phiên & Lịch sử**, **Cài đặt Model & RAG**)
 > - **Chế độ 2**: `Sàng lọc CV (HR)` (hỗ trợ kéo-thả nhiều tệp CV, xóa từng tệp/tất cả, dán text, xếp hạng & tóm tắt HR)
 
-### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động (73 Test Cases)
+### 4. Chạy Bằng Docker & Docker Compose (Khuyên dùng cho Triển khai Nhanh)
+
+> 💡 Nếu đang chạy dev cục bộ (`python main.py` hoặc `npm run dev`), hãy tắt trước để tránh trùng cổng `8000` / `5173` (hoặc đổi cổng qua `BACKEND_PORT=18000 FRONTEND_PORT=3000`).
+
+**Cách A — Mặc định (Dùng OpenAI/Gemini API trong `.env` hoặc Ollama đã cài trên máy host):**
+```bash
+cp .env.example .env   # Bỏ qua nếu đã có .env
+docker compose up -d --build
+```
+- **Giao diện Web ReactJS**: [http://localhost:5173](http://localhost:5173)
+- **Backend API & Swagger Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
+- Dữ liệu Vector DB trong `./data` được mount trực tiếp vào container; cache model Embedding được giữ lâu dài trong volume `hf_cache`.
+
+**Cách B — Bật kèm container Ollama đóng gói (cho máy chưa cài Ollama):**
+```bash
+DOCKER_OLLAMA_HOST=http://ollama:11434 \
+DOCKER_OLLAMA_BASE_URL=http://ollama:11434/v1 \
+docker compose --profile ollama up -d --build
+
+# Tải model 1 lần duy nhất (được lưu vĩnh viễn trong volume ollama_data)
+docker compose exec ollama ollama pull qwen2.5:latest
+```
+
+### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (73 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v

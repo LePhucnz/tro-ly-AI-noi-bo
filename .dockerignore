@@ -1,0 +1,63 @@
+# Git & Version Control
+.git
+.gitignore
+
+# Python Virtual Environments & Caches
+.venv/
+venv/
+ENV/
+env/
+ENV*/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+*.egg-info/
+
+# Sensitive & Environment Files (loaded at runtime via docker-compose)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+
+# Local Storage, Vector DB & Runtime Uploads
+data/
+chroma_db/
+*.sqlite
+*.sqlite3*
+*.db
+.user_uploaded/
+uploads/
+analytics_uploads/
+tmp_uploads/
+temp_cv/
+logs/
+*.log
+tmp/
+temp/
+
+# Frontend Build Artifacts (built inside frontend/Dockerfile)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.env*
+
+# Non-runtime Repository & Test Directories
+tests/
+tests_rag/
+docs/
+docs_src/
+fastapi/
+scripts/
+uv.lock
+*.md
+=3.1.0
+cd
+npm
+Dockerfile*
+docker-compose*.yml

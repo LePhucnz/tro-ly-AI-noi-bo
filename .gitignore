@@ -98,3 +98,14 @@ chroma_db/
 *.sqlite3-shm
 *.db
 .user_uploaded/
+
+# Docker Local Overrides & Model Caches
+docker-compose.override.yml
+docker-compose.override.yaml
+docker-compose.local.yml
+.env.docker
+.env.docker.*
+!.env.docker.example
+.cache/
+hf_cache/
+ollama_data/

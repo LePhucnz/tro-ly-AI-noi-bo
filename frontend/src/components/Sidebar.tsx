@@ -11,6 +11,7 @@ import {
   Settings,
   Trash2,
   Upload,
+  Video,
   X,
 } from 'lucide-react';
 import { fetchLLMConfig, updateLLMConfig } from '../services/api';
@@ -301,6 +302,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Briefcase className="w-4 h-4 shrink-0" />
               {isOpen && <span className="truncate">Sàng lọc CV (HR)</span>}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onChangeMode('interview');
+                onChangeDrawer(null);
+              }}
+              title="Phỏng vấn Trực tiếp cùng AI"
+              className={`flex items-center gap-3 rounded-full text-sm transition-colors ${
+                isOpen ? 'px-3.5 py-2.5' : 'w-10 h-10 justify-center'
+              } ${
+                appMode === 'interview'
+                  ? 'bg-[#D3E3FD] text-[#041E49] font-medium'
+                  : 'text-[#444746] hover:bg-[#E1E6EE]'
+              }`}
+            >
+              <Video className="w-4 h-4 shrink-0" />
+              {isOpen && <span className="truncate">Phỏng vấn AI (Live)</span>}
             </button>
           </div>
 

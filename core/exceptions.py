@@ -436,6 +436,57 @@ class DatasetNotFoundError(AnalyticsError):
 
 
 # ============================================================================
+# Nhóm 7: Ngoại lệ Phỏng vấn Trực tiếp cùng AI (Live AI Interview Domain)
+# ============================================================================
+
+class InterviewError(BaseRAGException):
+    """Lỗi chung phát sinh trong phân hệ Phỏng vấn Trực tiếp cùng AI."""
+
+    def __init__(
+        self,
+        message: str,
+        error_code: str = "INTERVIEW_ERROR",
+        status_code: int = 400,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message, error_code=error_code, status_code=status_code, details=details)
+
+
+class InterviewRoomNotFoundError(InterviewError):
+    """Lỗi khi không tìm thấy phòng phỏng vấn theo room_id."""
+
+    def __init__(
+        self,
+        room_id: str,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        det = details or {}
+        det.update({"room_id": room_id})
+        super().__init__(
+            message=f"Không tìm thấy phòng phỏng vấn '{room_id}'.",
+            error_code="INTERVIEW_ROOM_NOT_FOUND",
+            status_code=404,
+            details=det,
+        )
+
+
+class InterviewAccessDeniedError(InterviewError):
+    """Lỗi khi token tham gia hoặc khóa HR không hợp lệ."""
+
+    def __init__(
+        self,
+        reason: str = "Mã truy cập phòng phỏng vấn không hợp lệ hoặc đã hết hạn.",
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(
+            message=reason,
+            error_code="INTERVIEW_ACCESS_DENIED",
+            status_code=403,
+            details=details,
+        )
+
+
+# ============================================================================
 # FastAPI Exception Handler Registration Helper
 # ============================================================================
 

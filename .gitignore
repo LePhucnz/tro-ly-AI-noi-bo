@@ -109,3 +109,5 @@ docker-compose.local.yml
 .cache/
 hf_cache/
 ollama_data/
+caddy_data/
+caddy_config/

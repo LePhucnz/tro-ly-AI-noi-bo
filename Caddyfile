@@ -1,0 +1,10 @@
+# Caddyfile cho Deploy Public HTTPS tren VPS / Domain that (tu dong cap SSL Let's Encrypt)
+# Dat bien moi truong APP_DOMAIN (VD: hr.congtyban.com) truoc khi chay docker-compose.prod.yml
+{$APP_DOMAIN:localhost} {
+    encode gzip
+
+    # WebSocket & API Backend qua Frontend Nginx hoac truc tiep toi frontend:80
+    reverse_proxy frontend:80 {
+        flush_interval -1
+    }
+}

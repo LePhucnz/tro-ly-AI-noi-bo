@@ -147,6 +147,48 @@ class Settings(_SETTINGS_BASE):
         description="Host URL của Ollama server để lấy danh sách model đã tải",
     )
 
+    # --- Cấu hình Phỏng vấn Trực tiếp cùng AI (LiveKit & Speech) ---
+    INTERVIEW_DB_PATH: str = Field(
+        default="./data/interviews.db",
+        description="Đường dẫn SQLite lưu trữ phòng họp, transcript và báo cáo phỏng vấn",
+    )
+    HR_API_KEY: Optional[str] = Field(
+        default=None,
+        description="Khóa bảo vệ các API quản trị phỏng vấn của HR (để trống nếu dùng nội bộ/dev)",
+    )
+    LIVEKIT_URL: Optional[str] = Field(
+        default=None,
+        description="WebSocket URL của LiveKit Cloud hoặc Self-host LiveKit server (wss://...)",
+    )
+    LIVEKIT_API_KEY: Optional[str] = Field(
+        default=None,
+        description="API Key của LiveKit dùng để ký JWT AccessToken",
+    )
+    LIVEKIT_API_SECRET: Optional[str] = Field(
+        default=None,
+        description="API Secret của LiveKit dùng để ký JWT AccessToken",
+    )
+    INTERVIEW_STT_PROVIDER: str = Field(
+        default="browser",
+        description="Nhà cung cấp nhận diện giọng nói: 'browser' hoặc 'deepgram'",
+    )
+    DEEPGRAM_API_KEY: Optional[str] = Field(
+        default=None,
+        description="API Key Deepgram (tùy chọn khi dùng STT streaming trên Internet)",
+    )
+    INTERVIEW_TTS_PROVIDER: str = Field(
+        default="edge",
+        description="Nhà cung cấp giọng nói AI: 'edge', 'openai', hoặc 'browser'",
+    )
+    INTERVIEW_TTS_VOICE: str = Field(
+        default="vi-VN-HoaiMyNeural",
+        description="Tên giọng đọc tiếng Việt mặc định cho Edge TTS / TTS",
+    )
+    INTERVIEW_PUBLIC_BASE_URL: Optional[str] = Field(
+        default=None,
+        description="Domain công khai của hệ thống khi tạo link mời ứng viên (VD: https://hr.company.com)",
+    )
+
     # Cấu hình Pydantic v2
     if SettingsConfigDict is not None:
         model_config = SettingsConfigDict(

@@ -24,6 +24,7 @@ docx2txt>=0.8
 pandas>=2.2.0
 openpyxl>=3.1.0
 openai>=1.0.0
+edge-tts>=6.1.12
 
 # --- Testing ---
 pytest>=8.0.0

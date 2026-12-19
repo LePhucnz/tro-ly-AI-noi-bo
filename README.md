@@ -240,8 +240,10 @@ Truy cập giao diện tương tác tại: [http://localhost:5173](http://localh
 > *(Có thể cấu hình biến môi trường `VITE_API_URL` nếu triển khai Backend ở địa chỉ khác.)*
 >
 > 💡 *Sử dụng menu bên thanh điều hướng Sidebar để chuyển đổi linh hoạt giữa:*
-> - **Chế độ 1**: `Hỏi - Đáp Nội bộ` (kèm các panel trượt quản lý **Cơ sở tri thức**, **Phiên & Lịch sử**, **Cài đặt Model & RAG**)
-> - **Chế độ 2**: `Sàng lọc CV (HR)` (hỗ trợ kéo-thả nhiều tệp CV, xóa từng tệp/tất cả, dán text, xếp hạng & tóm tắt HR)
+> - **Chế độ 1**: `Hỏi - Đáp Nội bộ` (kèm các panel trượt quản lý **Cơ sở tri thức**, **Phiên & Lịch sử**, **Cài đặt Model & RAG** và Phân tích dữ liệu Excel/CSV)
+> - **Chế độ 2**: `Sàng lọc CV (HR)` (hỗ trợ kéo-thả nhiều tệp CV, xóa từng tệp/tất cả, dán text, xếp hạng & mời phỏng vấn trực tiếp)
+> - **Chế độ 3**: `Phỏng vấn AI (Live)` (phòng họp Google Meet / LiveKit cho AI chủ trì hoặc HR Copilot, chấm điểm live & xuất báo cáo)
+> - **Link công khai cho Ứng viên**: `/join/{room_id}?token={candidate_token}` (cô lập hoàn toàn khỏi giao diện nội bộ)
 
 ### 4. Chạy Bằng Docker & Docker Compose (Khuyên dùng cho Triển khai Nhanh)
 
@@ -266,7 +268,17 @@ docker compose --profile ollama up -d --build
 docker compose exec ollama ollama pull qwen2.5:latest
 ```
 
-### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (73 Test Cases)
+**Cách C — Tự host thêm LiveKit hoặc Deploy lên Internet có HTTPS tự động (Caddy):**
+```bash
+# Chạy kèm container LiveKit local (nếu không dùng LiveKit Cloud)
+docker compose --profile livekit up -d --build
+
+# Deploy lên VPS với domain thật (tự động cấp SSL HTTPS để trình duyệt mở Camera/Micro)
+APP_DOMAIN=hr.company.com INTERVIEW_PUBLIC_BASE_URL=https://hr.company.com \
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (78 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v

@@ -9,6 +9,7 @@ import {
   FileUp,
   Loader2,
   Trash2,
+  Video,
   X,
   XCircle,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ interface CVScreeningViewProps {
   loading: boolean;
   onScreenBatch: (files: File[]) => Promise<{ ok: boolean; error?: string }>;
   onScreenText: (cvText: string, fileName: string) => Promise<{ ok: boolean; error?: string }>;
+  onInviteToInterview?: (result: CVScreeningResult) => void;
 }
 
 function ensureHttps(url: string): string {
@@ -75,10 +77,12 @@ function CandidateCard({
   result,
   rank,
   defaultOpen,
+  onInviteToInterview,
 }: {
   result: CVScreeningResult;
   rank: number;
   defaultOpen: boolean;
+  onInviteToInterview?: (result: CVScreeningResult) => void;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const info = result.candidate_info || {};
@@ -271,9 +275,21 @@ function CandidateCard({
 
           {/* Interview Questions */}
           <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-4">
-            <h4 className="font-semibold text-slate-800 text-sm mb-2">
-              🎙️ Gợi ý Câu hỏi Phỏng vấn
-            </h4>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <h4 className="font-semibold text-slate-800 text-sm">
+                🎙️ Gợi ý Câu hỏi Phỏng vấn
+              </h4>
+              {onInviteToInterview && (
+                <button
+                  type="button"
+                  onClick={() => onInviteToInterview(result)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white px-3 py-1.5 text-xs font-semibold transition-colors"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span>Mời phỏng vấn AI</span>
+                </button>
+              )}
+            </div>
             {result.interview_questions?.length ? (
               <ol className="list-decimal list-inside space-y-1.5 text-sm text-slate-700">
                 {result.interview_questions.map((q, i) => (
@@ -298,6 +314,7 @@ export const CVScreeningView: React.FC<CVScreeningViewProps> = ({
   loading,
   onScreenBatch,
   onScreenText,
+  onInviteToInterview,
 }) => {
   const [activeTab, setActiveTab] = useState<'batch' | 'text'>('batch');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -715,6 +732,7 @@ export const CVScreeningView: React.FC<CVScreeningViewProps> = ({
                   result={r}
                   rank={idx + 1}
                   defaultOpen={idx === 0}
+                  onInviteToInterview={onInviteToInterview}
                 />
               ))}
             </div>

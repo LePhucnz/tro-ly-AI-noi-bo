@@ -50,6 +50,17 @@ services:
     volumes:
       - ollama_data:/root/.ollama
 
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: tro-ly-ai-livekit
+    profiles:
+      - livekit
+    restart: unless-stopped
+    command: ["--dev", "--bind", "0.0.0.0"]
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+
 volumes:
   hf_cache:
   ollama_data:

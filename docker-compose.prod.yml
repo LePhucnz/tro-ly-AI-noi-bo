@@ -1,0 +1,22 @@
+# Docker Compose bo sung cho deploy len Internet (HTTPS tu dong qua Caddy de trinh duyet cap quyen Camera/Mic)
+# Cach chay: APP_DOMAIN=hr.congtyban.com docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: tro-ly-ai-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+
+volumes:
+  caddy_data:
+  caddy_config:

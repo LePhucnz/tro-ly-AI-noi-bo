@@ -5,6 +5,12 @@ import type {
   CVScreeningResult,
   DatasetProfile,
   IngestResponse,
+  InterviewConfigResponse,
+  InterviewMode,
+  InterviewReport,
+  InterviewRoomDetail,
+  InterviewRoomSummary,
+  JoinRoomTokenResponse,
   LLMConfig,
   RAGStrategy,
   ScreeningCriteria,
@@ -356,4 +362,214 @@ export async function screenCVText(params: {
   } catch (err) {
     return { ok: false, error: `Lỗi kết nối: ${String(err)}` };
   }
+}
+
+// --- Live AI Interview API Helpers ---
+
+function buildHrHeaders(hrKey?: string): HeadersInit {
+  const headers: Record<string, string> = {};
+  const clean = (hrKey || localStorage.getItem('hr_api_key') || '').trim();
+  if (clean) {
+    headers['X-HR-API-Key'] = clean;
+  }
+  return headers;
+}
+
+export async function fetchInterviewConfig(): Promise<InterviewConfigResponse | null> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/interview/config`, {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as InterviewConfigResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function createInterviewRoom(params: {
+  candidate_name: string;
+  candidate_email?: string;
+  mode: InterviewMode;
+  criteria: ScreeningCriteria;
+  cv_summary?: string;
+  initial_questions?: string[];
+  company_culture_query?: string;
+}): Promise<{ ok: boolean; data?: InterviewRoomDetail; error?: string }> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildHrHeaders(),
+      },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: await parseError(resp) };
+    }
+    return { ok: true, data: (await resp.json()) as InterviewRoomDetail };
+  } catch (err) {
+    return { ok: false, error: `Lỗi tạo phòng phỏng vấn: ${String(err)}` };
+  }
+}
+
+export async function listInterviewRooms(): Promise<{
+  ok: boolean;
+  data?: InterviewRoomSummary[];
+  error?: string;
+}> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms`, {
+      headers: buildHrHeaders(),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: await parseError(resp) };
+    }
+    return { ok: true, data: (await resp.json()) as InterviewRoomSummary[] };
+  } catch (err) {
+    return { ok: false, error: `Lỗi tải danh sách phòng: ${String(err)}` };
+  }
+}
+
+export async function fetchInterviewRoomDetail(roomId: string): Promise<{
+  ok: boolean;
+  data?: InterviewRoomDetail;
+  error?: string;
+}> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}`, {
+      headers: buildHrHeaders(),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: await parseError(resp) };
+    }
+    return { ok: true, data: (await resp.json()) as InterviewRoomDetail };
+  } catch (err) {
+    return { ok: false, error: `Lỗi tải chi tiết phòng: ${String(err)}` };
+  }
+}
+
+export async function deleteInterviewRoom(roomId: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}`, {
+      method: 'DELETE',
+      headers: buildHrHeaders(),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: await parseError(resp) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `Lỗi xóa phòng: ${String(err)}` };
+  }
+}
+
+export async function joinInterviewRoom(
+  roomId: string,
+  token: string
+): Promise<{ ok: boolean; data?: JoinRoomTokenResponse; error?: string }> {
+  try {
+    const resp = await fetch(
+      `${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}/join?token=${encodeURIComponent(token)}`
+    );
+    if (!resp.ok) {
+      return { ok: false, error: await parseError(resp) };
+    }
+    return { ok: true, data: (await resp.json()) as JoinRoomTokenResponse };
+  } catch (err) {
+    return { ok: false, error: `Không thể tham gia phòng: ${String(err)}` };
+  }
+}
+
+export async function startInterviewRoom(
+  roomId: string,
+  token: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const resp = await fetch(
+      `${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}/start?token=${encodeURIComponent(token)}`,
+      { method: 'POST' }
+    );
+    if (!resp.ok) return { ok: false, error: await parseError(resp) };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `Lỗi bắt đầu phỏng vấn: ${String(err)}` };
+  }
+}
+
+export async function endInterviewRoom(
+  roomId: string,
+  token: string
+): Promise<{ ok: boolean; data?: InterviewReport; error?: string }> {
+  try {
+    const resp = await fetch(
+      `${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}/end?token=${encodeURIComponent(token)}`,
+      { method: 'POST' }
+    );
+    if (!resp.ok) return { ok: false, error: await parseError(resp) };
+    return { ok: true, data: (await resp.json()) as InterviewReport };
+  } catch (err) {
+    return { ok: false, error: `Lỗi kết thúc phỏng vấn: ${String(err)}` };
+  }
+}
+
+export async function fetchInterviewTTS(text: string): Promise<Blob | null> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/interview/tts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (resp.status === 200) {
+      return await resp.blob();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function transcribeInterviewAudio(
+  audioBlob: Blob
+): Promise<{ ok: boolean; text: string; provider?: string; error?: string }> {
+  try {
+    const formData = new FormData();
+    const ext = audioBlob.type.includes('ogg') ? 'ogg' : audioBlob.type.includes('mp4') ? 'mp4' : 'webm';
+    formData.append('audio', audioBlob, `turn.${ext}`);
+    const resp = await fetch(`${API_BASE}/api/v1/interview/stt`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!resp.ok) {
+      return { ok: false, text: '', error: await parseError(resp) };
+    }
+    const data = (await resp.json()) as { text?: string; provider?: string; error?: string | null };
+    const cleanText = (data.text || '').trim();
+    if (data.error && !cleanText) {
+      return {
+        ok: false,
+        text: '',
+        provider: data.provider,
+        error: data.error,
+      };
+    }
+    return {
+      ok: true,
+      text: cleanText,
+      provider: data.provider,
+    };
+  } catch (err) {
+    return { ok: false, text: '', error: `Lỗi nhận diện giọng nói: ${String(err)}` };
+  }
+}
+
+export function buildInterviewWsUrl(roomId: string, token: string): string {
+  const path = `/api/v1/interview/ws/${encodeURIComponent(roomId)}?token=${encodeURIComponent(token)}`;
+  if (API_BASE) {
+    const wsBase = API_BASE.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+    return `${wsBase}${path}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${path}`;
 }

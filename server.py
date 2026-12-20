@@ -16,6 +16,7 @@ from api.routes import router as api_router
 from api.ingest_routes import router as ingest_router
 from api.cv_routes import router as cv_router
 from api.analytics_routes import router as analytics_router
+from api.interview_routes import router as interview_router
 from core.exceptions import setup_exception_handlers
 from rag.engine import CleanRAGCore
 from services.rag_core_interface import register_rag_core
@@ -69,6 +70,7 @@ app.include_router(api_router)
 app.include_router(ingest_router)
 app.include_router(cv_router)
 app.include_router(analytics_router)
+app.include_router(interview_router)
 
 # Đăng ký Domain Exception Handlers
 setup_exception_handlers(app)

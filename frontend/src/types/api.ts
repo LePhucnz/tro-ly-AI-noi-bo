@@ -1,4 +1,4 @@
-export type AppMode = 'chat' | 'cv';
+export type AppMode = 'chat' | 'cv' | 'interview';
 
 export type RAGStrategy =
   | 'similarity'
@@ -207,3 +207,181 @@ export type StreamEvent =
   | { event: 'citations'; citations: Citation[] }
   | { event: 'done' }
   | { event: 'error'; message: string };
+
+// --- Live AI Interview Types ---
+
+export type InterviewMode = 'ai_interviewer' | 'hr_copilot';
+export type InterviewStatus = 'waiting' | 'in_progress' | 'completed';
+export type SpeakerRole = 'hr' | 'candidate' | 'ai';
+export type InterviewRecommendation = 'HIRE' | 'CONSIDER' | 'NO_HIRE';
+
+export interface InterviewConfigResponse {
+  livekit_configured: boolean;
+  livekit_url?: string | null;
+  stt_provider: string;
+  deepgram_configured: boolean;
+  server_stt_available?: boolean;
+  tts_provider: string;
+  tts_voice: string;
+  hr_auth_enabled: boolean;
+  public_base_url?: string | null;
+}
+
+export interface TranscriptEntry {
+  id: string;
+  speaker: SpeakerRole;
+  speaker_name: string;
+  text: string;
+  timestamp_sec: number;
+  formatted_time: string;
+  created_at: string;
+}
+
+export interface LiveCriterionScore {
+  criterion_name: string;
+  criterion_type: string;
+  weight: number;
+  score: number;
+  status: 'not_assessed' | 'strong' | 'partial' | 'weak';
+  evidence: string[];
+  reasoning: string;
+}
+
+export interface InterviewFlag {
+  flag_type: 'green' | 'red' | 'cv_mismatch';
+  title: string;
+  detail: string;
+  evidence: string;
+  timestamp_sec: number;
+}
+
+export type ProctoringEventType =
+  | 'tab_switch'
+  | 'window_blur'
+  | 'paste_detected'
+  | 'camera_off'
+  | 'no_face'
+  | 'multiple_faces'
+  | 'gaze_away'
+  | 'ai_reading_suspected';
+
+export interface ProctoringEvent {
+  id: string;
+  event_type: ProctoringEventType;
+  severity: 'low' | 'medium' | 'high';
+  title: string;
+  detail: string;
+  duration_sec: number;
+  timestamp_sec: number;
+  formatted_time: string;
+  created_at: string;
+}
+
+export interface IntegritySummary {
+  integrity_score: number;
+  risk_level: 'LOW' | 'MEDIUM' | 'HIGH';
+  total_events: number;
+  counts_by_type: Record<string, number>;
+  recent_events: ProctoringEvent[];
+}
+
+export interface LiveEvaluationState {
+  overall_score: number;
+  match_rating: 'STRONG_FIT' | 'POTENTIAL_FIT' | 'BORDERLINE' | 'NOT_FIT' | string;
+  criteria_scores: LiveCriterionScore[];
+  flags: InterviewFlag[];
+  suggested_followups: string[];
+  company_fit_notes: string;
+  integrity?: IntegritySummary;
+  turn_count: number;
+  updated_at: string;
+}
+
+export interface InterviewReport {
+  room_id: string;
+  candidate_name: string;
+  job_title: string;
+  mode: InterviewMode;
+  overall_score: number;
+  match_rating: 'STRONG_FIT' | 'POTENTIAL_FIT' | 'BORDERLINE' | 'NOT_FIT' | string;
+  is_passed: boolean;
+  recommendation: InterviewRecommendation;
+  executive_summary: string;
+  strengths: string[];
+  concerns: string[];
+  company_culture_fit: string;
+  criteria_scores: LiveCriterionScore[];
+  flags: InterviewFlag[];
+  integrity?: IntegritySummary;
+  transcript_count: number;
+  duration_sec: number;
+  generated_at: string;
+}
+
+export interface InterviewRoomSummary {
+  room_id: string;
+  candidate_name: string;
+  candidate_email?: string | null;
+  job_title: string;
+  mode: InterviewMode;
+  status: InterviewStatus;
+  overall_score?: number | null;
+  recommendation?: InterviewRecommendation | null;
+  candidate_join_path: string;
+  created_at: string;
+  started_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface InterviewRoomDetail {
+  room_id: string;
+  candidate_name: string;
+  candidate_email?: string | null;
+  mode: InterviewMode;
+  status: InterviewStatus;
+  criteria: ScreeningCriteria;
+  cv_summary?: string | null;
+  question_plan: string[];
+  current_question_idx: number;
+  company_context: string;
+  hr_token: string;
+  candidate_token: string;
+  candidate_join_path: string;
+  transcripts: TranscriptEntry[];
+  proctoring_events?: ProctoringEvent[];
+  live_evaluation: LiveEvaluationState;
+  final_report?: InterviewReport | null;
+  created_at: string;
+  started_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface JoinRoomTokenResponse {
+  room_id: string;
+  role: 'hr' | 'candidate';
+  participant_name: string;
+  candidate_name: string;
+  job_title: string;
+  mode: InterviewMode;
+  status: InterviewStatus;
+  livekit_configured: boolean;
+  livekit_url?: string | null;
+  livekit_token?: string | null;
+  stt_provider: string;
+  server_stt_available?: boolean;
+  tts_provider: string;
+  current_question?: string | null;
+  transcripts: TranscriptEntry[];
+  question_plan: string[];
+  live_evaluation?: LiveEvaluationState | null;
+  final_report?: InterviewReport | null;
+  criteria?: ScreeningCriteria | null;
+}
+
+export interface InterviewInviteDraft {
+  candidate_name: string;
+  candidate_email?: string;
+  criteria: ScreeningCriteria;
+  cv_summary?: string;
+  initial_questions?: string[];
+}

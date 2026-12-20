@@ -85,6 +85,7 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+.auth_secret
 *.pem
 *.key
 *.cert
@@ -97,6 +98,8 @@ chroma_db/
 *.sqlite3-wal
 *.sqlite3-shm
 *.db
+*.db-wal
+*.db-shm
 .user_uploaded/
 
 # Docker Local Overrides & Model Caches

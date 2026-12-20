@@ -8,17 +8,21 @@ import {
 } from '../services/api';
 import type { VectorChunksResponse, VectorStats } from '../types/api';
 
-export function useVectorStore(isOnline: boolean) {
+export function useVectorStore(isOnline: boolean, userId: string | null = null) {
   const [stats, setStats] = useState<VectorStats | null>(null);
   const [chunksData, setChunksData] = useState<VectorChunksResponse | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
-    if (!isOnline) return;
+    if (!isOnline || !userId) {
+      setStats(null);
+      setChunksData(null);
+      return;
+    }
     const [s, c] = await Promise.all([fetchVectorStats(), fetchVectorChunks()]);
     setStats(s);
     setChunksData(c);
-  }, [isOnline]);
+  }, [isOnline, userId]);
 
   useEffect(() => {
     void refresh();

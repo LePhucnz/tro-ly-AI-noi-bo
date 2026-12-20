@@ -69,9 +69,11 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ├── core/                                # Cấu hình tập trung & Schemas dữ liệu chuẩn
 │   ├── __init__.py
 │   ├── analytics_schemas.py             # Schemas: DatasetProfile, KPIMetric, ChartSpec, AnalyticsPayload, AnalyticsExportRequest
+│   ├── auth_schemas.py                  # Schemas: RegisterRequest, LoginRequest, ChangePasswordRequest, UserPublic, AuthResponse
 │   ├── config.py                        # Pydantic Settings đọc biến môi trường từ .env
 │   ├── cv_schemas.py                    # Schemas: JobCriteria, Profile, CriterionEvaluation, CVScreeningResult
-│   └── exceptions.py                    # Phân cấp Domain Exceptions: RAG, Analytics & CV Screening
+│   ├── exceptions.py                    # Phân cấp Domain Exceptions: RAG, Analytics & CV Screening
+│   └── interview_schemas.py             # Schemas: phòng họp phỏng vấn, transcript, chấm điểm live & báo cáo HR
 │
 ├── documents/                           # Pipeline nạp, băm mã & tiền xử lý tài liệu
 │   ├── __init__.py
@@ -92,24 +94,30 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ├── api/                                 # Tầng giao tiếp HTTP & Server-Sent Events (FastAPI)
 │   ├── __init__.py
 │   ├── analytics_routes.py              # Router Phân tích Dữ liệu: /analytics/upload, /datasets, /analyze, /export/xlsx
-│   ├── routes.py                        # Router Hỏi - Đáp: /chat, /chat/stream, /sessions
+│   ├── auth_routes.py                   # Router Xác thực: /auth/register, /login, /me, /change-password, /logout
+│   ├── interview_routes.py              # Router Phỏng vấn AI: tạo phòng, join token, WebSocket live & báo cáo
+│   ├── routes.py                        # Router Hỏi - Đáp: /chat, /chat/stream, /chat/stop, /sessions (PATCH/DELETE)
 │   ├── ingest_routes.py                 # Router Quản lý Tài liệu: /documents/upload, /stats, /reset
 │   ├── cv_routes.py                     # Router Sàng lọc CV: /cv/screen (Batch), /cv/screen-text, /cv/sample-criteria
 │   └── schemas.py                       # Pydantic Schemas xác thực dữ liệu đầu vào/ra
 │
 ├── services/                            # Tầng nghiệp vụ điều phối phiên & logic nghiệp vụ
 │   ├── __init__.py
-│   ├── cv_screener.py                   # CV Screening Core: CVExtractor, CVScorer, CVSummarizer, CVScreeningService
+│   ├── auth_service.py                  # Xác thực JWT HS256 (stdlib) + băm PBKDF2-HMAC-SHA256 & SQLite Users
+│   ├── chat_stream_manager.py           # Quản lý tác vụ SSE streaming chạy ngầm độc lập khỏi kết nối client
+│   ├── cv_screener.py                   # CV Screening Core: trích xuất, chống ảo giác & câu hỏi phỏng vấn cá nhân hóa theo CV
 │   ├── excel_formula_evaluator.py       # Đọc metadata Excel gộp ô & đánh giá công thức không có cache (=SUM, =SUMIF, =ROUND)
 │   ├── excel_report_exporter.py         # Xuất báo cáo chuẩn .xlsx (KPI, bảng tổng hợp, biểu đồ Excel gốc & dữ liệu gốc làm sạch)
-│   ├── memory.py                        # MemoryManager: Quản lý lịch sử hội thoại, Sliding Window
+│   ├── memory.py                        # MemoryManager: Lịch sử hội thoại SQLite bền vững theo (owner_id, session_id)
 │   ├── output_parser.py                 # Bóc tách câu trả lời, Source Citations & SSE event analytics
 │   ├── rag_coordinator.py               # Bộ điều phối chính: Intent Router (RAG vs Analytics), Memory & SSE
 │   ├── rag_core_interface.py            # Interface chuẩn BaseRAGCore & DefaultInternalRAGCore fallback
 │   ├── revenue_analytics.py             # Engine Phân tích Dữ liệu Doanh thu / Bảng lương & Sinh KPI/Biểu đồ
 │   └── revenue_dataset_store.py         # Lưu trữ an toàn DataFrame/DatasetProfile theo từng session_id
 │
-├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (89 test cases)
+├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (99 test cases)
+│   ├── test_auth_and_isolation.py       # Kiểm thử đăng ký/đăng nhập & cô lập lịch sử chat/Vector DB/Analytics theo user
+│   ├── test_background_chat_stream.py   # Kiểm thử chạy ngầm SSE streaming, song song đa phiên & POST /chat/stop
 │   ├── test_excel_export.py             # Kiểm thử xuất báo cáo chuẩn .xlsx (4 sheet, biểu đồ, chống formula injection & API)
 │   ├── test_interview.py                # Kiểm thử phân hệ Phỏng vấn AI trực tiếp, LiveKit token & chấm điểm live
 │   ├── test_revenue_analytics.py        # Kiểm thử Parser số/ngày, công thức Excel, bảng lương gộp, Ecommerce 5Q & Analytics API
@@ -125,12 +133,14 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ├── frontend/                            # Giao diện ReactJS + TypeScript + Tailwind CSS (Vite)
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── Sidebar.tsx              # Thanh điều hướng Gemini-style + Slide-over Cài đặt/Tri thức/Phiên
+│   │   │   ├── AuthView.tsx             # Màn hình Đăng nhập / Đăng ký (bắt buộc auth, giữ link /join/... công khai)
+│   │   │   ├── Sidebar.tsx              # Thanh điều hướng Gemini-style + Gần đây (có icon đang trả lời ngầm) & Tài khoản
 │   │   │   ├── ChatView.tsx             # Màn hình Hỏi - Đáp Tri thức Nội bộ & Đính kèm tệp Excel/CSV
 │   │   │   ├── RevenueChartPanel.tsx    # Hiển thị KPI Cards, Biểu đồ Recharts (Bar/Line/Pie), Ghi chú & nút xuất Excel (.xlsx)
 │   │   │   └── CVScreeningView.tsx      # Dashboard Sàng lọc CV (Batch Drag&Drop, Text, Ranking, Tóm tắt HR)
 │   │   ├── hooks/
-│   │   │   ├── useChatStream.ts         # Quản lý phiên hội thoại, dataset_id & SSE Streaming
+│   │   │   ├── useAuth.ts               # Quản lý phiên đăng nhập JWT, auto-check /auth/me & đăng xuất
+│   │   │   ├── useChatStream.ts         # Quản lý đa phiên hội thoại, chạy ngầm SSE, dataset_id & khôi phục lịch sử
 │   │   │   ├── useVectorStore.ts        # Quản lý thống kê, nạp & xóa chunks Vector DB
 │   │   │   └── useCVScreening.ts        # Quản lý tiêu chí mẫu & kết quả sàng lọc CV
 │   │   ├── services/
@@ -167,7 +177,8 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 - **Trình bày Markdown Pháp quy & Chống mất phần dài**: Tự động chuẩn hóa bố cục Khoản (`1.`, `2.`, ...), thụt lề Điểm (`a)`, `b)`, `c)`), loại bỏ tag phân mảnh nội bộ và chống trùng lặp theo `chunk_id` để giữ trọn nội dung các Điều nhiều phần.
 - **Quản lý Vector Chunks & Chọn Model AI trên Giao diện**: Hỗ trợ xem danh sách tệp/chunks, xóa chunks theo từng tệp hoặc từng chunk cụ thể, và chuyển đổi linh hoạt Model AI từ `.env` (`openai`, `gemini`, `mock`) hoặc **Ollama Local** ngay trên thanh sidebar.
 - **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp, giữ nguyên số Điều/Khoản/Điểm gốc; từ chối lịch sự nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations** kèm `metadata` cấu trúc trong SSE).
-- **Streaming SSE**: Đẩy từng token chữ cái ra client mượt mà như ChatGPT qua giao thức Server-Sent Events.
+- **Streaming SSE & Chạy ngầm Đa phiên**: Đẩy từng token chữ cái ra client mượt mà qua SSE; tách tác vụ sinh câu trả lời thành `asyncio.Task` độc lập (`ChatStreamManager`) nên khi người dùng chuyển sang lịch sử khác, đổi tab hoặc F5 thì AI vẫn tiếp tục trả lời đến khi hoàn tất và tự lưu vào SQLite (chỉ dừng khi bấm **Dừng** qua `POST /api/v1/chat/stop`).
+- **Đăng ký / Đăng nhập & Cô lập Dữ liệu theo Người dùng**: Xác thực JWT HS256 + băm mật khẩu PBKDF2-HMAC-SHA256 (stdlib), lưu tài khoản & lịch sử hội thoại bền vững trong SQLite (`./data/app_users.db`), mỗi tài khoản sở hữu **ChromaDB collection riêng** (`kb_user_<user_id>`, dùng chung client/embedding để tiết kiệm RAM) và dataset phân tích riêng. Giao diện bắt buộc đăng nhập nhưng vẫn giữ link mời phỏng vấn ứng viên (`/join/{room_id}`) công khai.
 
 ### 2. Phân hệ Phân tích Dữ liệu Doanh thu, Bảng lương & Biểu đồ Trực quan (Data Analytics Core)
 - **Tải tệp trực tiếp trong khung chat**: Hỗ trợ tải tệp `.xlsx`, `.xls`, `.csv` gắn theo `session_id` (lưu tách biệt theo phiên trong `SessionDatasetStore`) và gợi ý sẵn các câu hỏi phân tích phù hợp với dữ liệu thực tế.
@@ -190,7 +201,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 - **Báo cáo chuyên nghiệp cho HR & Gợi ý Câu hỏi Phỏng vấn**:
   - Tự động tổng hợp điểm mạnh nổi bật kèm trích dẫn và điểm còn thiếu/chưa rõ.
   - Soạn thảo bản tóm tắt nhận định và khuyến nghị tuyển dụng (**Executive Summary**).
-  - Tự động sinh danh sách câu hỏi phỏng vấn có trọng tâm giúp HR đào sâu năng lực chuyên môn và làm rõ các điểm nghi vấn trong CV.
+  - Tự động sinh danh sách câu hỏi phỏng vấn **cá nhân hóa riêng cho từng hồ sơ CV** (không lặp khuôn mẫu): ưu tiên gọi LLM (Gemini/OpenAI/Ollama) bám sát dự án, công ty, số liệu thành tựu và khoảng trống kỹ năng thực tế của từng ứng viên; khi offline/mock tự chuyển sang bộ fallback ghép đúng tên công ty với từng thành tựu trong CV.
 
 ---
 
@@ -283,7 +294,7 @@ APP_DOMAIN=hr.company.com INTERVIEW_PUBLIC_BASE_URL=https://hr.company.com \
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (89 Test Cases)
+### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (99 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v
@@ -397,6 +408,25 @@ curl -X POST "http://localhost:8000/api/v1/analytics/export/xlsx" \
   }'
 ```
 
+### 9. Đăng ký, Đăng nhập & Dừng Streaming (`POST /api/v1/auth/*`, `POST /api/v1/chat/stop`)
+```bash
+# Đăng ký tài khoản mới (tự trả JWT access_token)
+curl -X POST "http://localhost:8000/api/v1/auth/register" \
+  -H "Content-Type: application/json" \
+  -d '{"username": "nguyenvana", "password": "Password123", "full_name": "Nguyễn Văn A", "department": "Kế toán"}'
+
+# Đăng nhập
+curl -X POST "http://localhost:8000/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username": "nguyenvana", "password": "Password123"}'
+
+# Dừng chủ động tác vụ AI đang trả lời ngầm cho một phiên
+curl -X POST "http://localhost:8000/api/v1/chat/stop" \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"session_id": "user-session-01"}'
+```
+
 ---
 
 ## ⚙️ Bảng Biến Môi trường (.env)
@@ -423,3 +453,7 @@ Tất cả các tham số có thể điều chỉnh linh hoạt trong tệp `.en
 | `GOOGLE_API_KEY` | *(Khóa API)* | API key Google Gemini |
 | `OLLAMA_HOST` | `http://localhost:11434` | Địa chỉ server Ollama để quét model đã tải |
 | `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Endpoint OpenAI-compatible của Ollama |
+| `APP_USERS_DB_PATH` | `./data/app_users.db` | Đường dẫn SQLite lưu tài khoản người dùng và lịch sử chat bền vững |
+| `AUTH_SECRET_KEY` | *(Tự sinh nếu để trống)* | Khóa bí mật ký JWT HS256 |
+| `AUTH_TOKEN_EXPIRE_HOURS` | `168` | Thời hạn JWT Access Token (giờ, mặc định 7 ngày) |
+| `AUTH_REQUIRED` | `False` | Bật `True` để bắt buộc Bearer token cho API chat/documents/analytics kể cả khi gọi trực tiếp |

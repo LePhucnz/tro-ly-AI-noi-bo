@@ -5,6 +5,8 @@ import {
   Database,
   Flame,
   History,
+  Loader2,
+  LogOut,
   Menu,
   MessageSquare,
   Plus,
@@ -17,10 +19,12 @@ import {
 import { fetchLLMConfig, updateLLMConfig } from '../services/api';
 import type {
   AppMode,
+  AuthUser,
   LLMConfig,
   RAGConfig,
   RAGStrategy,
   ScreeningCriteria,
+  SessionSummary,
   VectorChunksResponse,
   VectorStats,
 } from '../types/api';
@@ -37,9 +41,16 @@ interface SidebarProps {
   onRefreshHealth: () => void;
   activeDrawer: SidebarDrawerTab;
   onChangeDrawer: (tab: SidebarDrawerTab) => void;
+  // Auth props
+  user?: AuthUser | null;
+  onLogout?: () => void;
   // Chat props
   sessionId: string;
+  sessions?: SessionSummary[];
+  streamingSessionIds?: string[];
   onNewChat: () => void;
+  onSelectSession?: (id: string) => void;
+  onDeleteSession?: (id: string) => Promise<void>;
   onChangeSessionId: (id: string) => void;
   onClearSession: () => Promise<void>;
   ragConfig: RAGConfig;
@@ -81,8 +92,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRefreshHealth,
   activeDrawer,
   onChangeDrawer,
+  user,
+  onLogout,
   sessionId,
+  sessions = [],
+  streamingSessionIds = [],
   onNewChat,
+  onSelectSession,
+  onDeleteSession,
   onChangeSessionId,
   onClearSession,
   ragConfig,
@@ -324,6 +341,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
 
+          {/* Recent Chats List when in Chat Mode and expanded */}
+          {appMode === 'chat' && isOpen && sessions.length > 0 && (
+            <div className="border-t border-[#DDE3EA] pt-3 flex flex-col gap-1 min-h-0">
+              <div className="px-3 pb-1 text-[11px] font-medium text-[#5F6368] uppercase tracking-wider">
+                Gần đây
+              </div>
+              <div className="max-h-[calc(100vh-440px)] overflow-y-auto space-y-0.5 pr-1">
+                {sessions.map((s) => {
+                  const isActive = s.session_id === sessionId;
+                  const isSessionStreaming = streamingSessionIds.includes(s.session_id);
+                  return (
+                    <div
+                      key={s.session_id}
+                      className={`group flex items-center justify-between gap-1 rounded-full px-3 py-1.5 text-xs transition-colors ${
+                        isActive
+                          ? 'bg-[#D3E3FD] text-[#041E49] font-medium'
+                          : 'text-[#444746] hover:bg-[#E1E6EE]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectSession?.(s.session_id)}
+                        title={isSessionStreaming ? `${s.title} (Đang trả lời...)` : s.title}
+                        className="flex-1 min-w-0 flex items-center gap-1.5 text-left py-0.5"
+                      >
+                        {isSessionStreaming && (
+                          <Loader2 className="w-3 h-3 animate-spin text-[#0B57D0] shrink-0" />
+                        )}
+                        <span className="truncate">{s.title}</span>
+                      </button>
+                      {onDeleteSession && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onDeleteSession(s.session_id);
+                          }}
+                          title="Xóa cuộc trò chuyện"
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-full text-[#5F6368] hover:text-red-600 hover:bg-red-50 transition-all shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* HR Criteria Form when in CV Mode and expanded */}
           {appMode === 'cv' && isOpen && (
             <div className="overflow-y-auto max-h-[calc(100vh-290px)] pr-1 space-y-2.5 border-t border-[#DDE3EA] pt-3">
@@ -502,6 +569,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </button>
             </>
+          )}
+
+          {/* User account block + Logout */}
+          {user && (
+            <div className="pt-2 border-t border-[#DDE3EA]">
+              {isOpen ? (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl bg-white/75 border border-[#DDE3EA]">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#1F1F1F] truncate">
+                      {user.full_name}
+                    </div>
+                    <div className="text-[11px] text-[#5F6368] truncate">
+                      @{user.username}
+                      {user.department ? ` • ${user.department}` : ''}
+                    </div>
+                  </div>
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      title="Đăng xuất"
+                      className="p-1.5 rounded-full text-[#5F6368] hover:text-red-600 hover:bg-red-50 transition-colors shrink-0"
+                    >
+                      <LogOut className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    title={`Đăng xuất (${user.full_name})`}
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-[#444746] hover:text-red-600 hover:bg-red-50 transition-colors"
+                  >
+                    <LogOut className="w-4 h-4" />
+                  </button>
+                )
+              )}
+            </div>
           )}
 
           {/* Footer status (matching Gemini location block at bottom-left) */}
@@ -759,6 +866,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <div className="text-xs text-emerald-700">{sessionNotice}</div>
                     )}
                   </div>
+
+                  {sessions.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[#1F1F1F]">
+                        Lịch sử cuộc trò chuyện ({sessions.length})
+                      </div>
+                      <div className="space-y-1.5">
+                        {sessions.map((s) => (
+                          <div
+                            key={s.session_id}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                              s.session_id === sessionId
+                                ? 'border-[#0B57D0] bg-[#E8F0FE]'
+                                : 'border-slate-200 bg-white hover:bg-slate-50'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectSession?.(s.session_id);
+                                onChangeDrawer(null);
+                              }}
+                              className="flex-1 min-w-0 text-left"
+                            >
+                              <div className="font-medium text-[#1F1F1F] flex items-center gap-1.5 min-w-0">
+                                {streamingSessionIds.includes(s.session_id) && (
+                                  <Loader2 className="w-3 h-3 animate-spin text-[#0B57D0] shrink-0" />
+                                )}
+                                <span className="truncate">{s.title}</span>
+                              </div>
+                              <div className="text-[11px] text-[#5F6368]">
+                                {s.message_count} tin nhắn
+                              </div>
+                            </button>
+                            {onDeleteSession && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteSession(s.session_id)}
+                                title="Xóa phiên"
+                                className="p-1.5 rounded-full text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </section>
               )}
 

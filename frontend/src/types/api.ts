@@ -216,6 +216,54 @@ export type StreamEvent =
   | { event: 'done' }
   | { event: 'error'; message: string };
 
+// --- Authentication & Persistent Sessions ---
+
+export interface AuthUser {
+  user_id: string;
+  username: string;
+  full_name: string;
+  email?: string | null;
+  department?: string | null;
+  created_at: string;
+  last_login_at?: string | null;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  user: AuthUser;
+}
+
+export interface SessionSummary {
+  session_id: string;
+  title: string;
+  message_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SessionListResponse {
+  active_sessions: string[];
+  total_sessions: number;
+  sessions: SessionSummary[];
+  streaming_sessions?: string[];
+}
+
+export interface SessionHistoryMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  timestamp: number;
+  citations?: Citation[];
+  analytics?: AnalyticsPayload | null;
+}
+
+export interface SessionHistoryResponse {
+  session_id: string;
+  total_messages: number;
+  messages: SessionHistoryMessage[];
+}
+
 // --- Live AI Interview Types ---
 
 export type InterviewMode = 'ai_interviewer' | 'hr_copilot';

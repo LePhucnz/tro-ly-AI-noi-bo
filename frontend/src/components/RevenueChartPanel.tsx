@@ -257,6 +257,8 @@ interface RevenueChartPanelProps {
   narrative?: string;
   sessionId?: string;
   isStreaming?: boolean;
+  department?: string;
+  preparedBy?: string;
 }
 
 export const RevenueChartPanel: React.FC<RevenueChartPanelProps> = ({
@@ -265,6 +267,8 @@ export const RevenueChartPanel: React.FC<RevenueChartPanelProps> = ({
   narrative,
   sessionId,
   isStreaming = false,
+  department,
+  preparedBy,
 }) => {
   const [exporting, setExporting] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<{
@@ -285,6 +289,8 @@ export const RevenueChartPanel: React.FC<RevenueChartPanelProps> = ({
         dataset_id: analytics.dataset_id,
         include_raw_data: true,
         report_title: 'BÁO CÁO PHÂN TÍCH DỮ LIỆU NỘI BỘ',
+        department: department || undefined,
+        prepared_by: preparedBy || undefined,
       });
       if (res.ok) {
         setExportFeedback({

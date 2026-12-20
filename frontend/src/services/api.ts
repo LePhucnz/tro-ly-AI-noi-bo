@@ -1,5 +1,7 @@
 import type {
   AnalyticsPayload,
+  AuthResponse,
+  AuthUser,
   BatchCVScreeningResponse,
   Citation,
   CVScreeningResult,
@@ -14,6 +16,8 @@ import type {
   LLMConfig,
   RAGStrategy,
   ScreeningCriteria,
+  SessionHistoryResponse,
+  SessionListResponse,
   StreamEvent,
   VectorChunksResponse,
   VectorStats,
@@ -22,6 +26,170 @@ import type {
 // Khi chạy dev với Vite proxy, để rỗng sẽ gọi qua /api -> http://127.0.0.1:8000
 // Có thể override bằng VITE_API_URL (ví dụ: http://127.0.0.1:8000)
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
+
+// --- Auth Token Management ---
+const AUTH_TOKEN_KEY = 'auth_access_token';
+let onUnauthorizedCallback: (() => void) | null = null;
+
+export function getStoredAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAuthToken(token: string): void {
+  try {
+    localStorage.setItem(AUTH_TOKEN_KEY, token);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearStoredAuthToken(): void {
+  try {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedCallback = handler;
+}
+
+export function getAuthHeaders(): Record<string, string> {
+  const token = getStoredAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const mergedHeaders = {
+    ...getAuthHeaders(),
+    ...((init.headers as Record<string, string> | undefined) || {}),
+  };
+  const resp = await fetch(input, { ...init, headers: mergedHeaders });
+  if (resp.status === 401 && getStoredAuthToken() && onUnauthorizedCallback) {
+    clearStoredAuthToken();
+    onUnauthorizedCallback();
+  }
+  return resp;
+}
+
+async function extractErrorMessage(resp: Response): Promise<string> {
+  try {
+    const data = (await resp.clone().json()) as { message?: string; detail?: string };
+    if (data?.message) return String(data.message);
+    if (data?.detail) {
+      return typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+    }
+  } catch {
+    // fallback below
+  }
+  return parseError(resp);
+}
+
+// --- Auth API ---
+
+export async function registerUser(params: {
+  username: string;
+  password: string;
+  full_name: string;
+  email?: string;
+  department?: string;
+}): Promise<{ ok: boolean; data?: AuthResponse; error?: string }> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: await extractErrorMessage(resp) };
+    }
+    const data = (await resp.json()) as AuthResponse;
+    setStoredAuthToken(data.access_token);
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: `Không thể kết nối máy chủ: ${String(err)}` };
+  }
+}
+
+export async function loginUser(params: {
+  username: string;
+  password: string;
+}): Promise<{ ok: boolean; data?: AuthResponse; error?: string }> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: await extractErrorMessage(resp) };
+    }
+    const data = (await resp.json()) as AuthResponse;
+    setStoredAuthToken(data.access_token);
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: `Không thể kết nối máy chủ: ${String(err)}` };
+  }
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+  const token = getStoredAuthToken();
+  if (!token) return null;
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) {
+      if (resp.status === 401) clearStoredAuthToken();
+      return null;
+    }
+    return (await resp.json()) as AuthUser;
+  } catch {
+    return null;
+  }
+}
+
+export async function logoutUser(): Promise<void> {
+  const token = getStoredAuthToken();
+  if (token) {
+    try {
+      await fetch(`${API_BASE}/api/v1/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // ignore network errors on logout
+    }
+  }
+  clearStoredAuthToken();
+}
+
+export async function changePassword(params: {
+  current_password: string;
+  new_password: string;
+}): Promise<{ ok: boolean; data?: AuthResponse; error?: string }> {
+  try {
+    const resp = await authFetch(`${API_BASE}/api/v1/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: await extractErrorMessage(resp) };
+    }
+    const data = (await resp.json()) as AuthResponse;
+    setStoredAuthToken(data.access_token);
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: `Không thể đổi mật khẩu: ${String(err)}` };
+  }
+}
 
 async function parseError(resp: Response): Promise<string> {
   try {
@@ -49,7 +217,7 @@ export async function checkApiHealth(): Promise<{ online: boolean; message: stri
 
 export async function fetchVectorStats(): Promise<VectorStats | null> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/documents/stats`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/documents/stats`, {
       signal: AbortSignal.timeout(4000),
     });
     if (!resp.ok) return null;
@@ -61,7 +229,7 @@ export async function fetchVectorStats(): Promise<VectorStats | null> {
 
 export async function fetchVectorChunks(): Promise<VectorChunksResponse | null> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/documents/chunks`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/documents/chunks`, {
       signal: AbortSignal.timeout(6000),
     });
     if (!resp.ok) return null;
@@ -73,7 +241,7 @@ export async function fetchVectorChunks(): Promise<VectorChunksResponse | null> 
 
 export async function fetchLLMConfig(): Promise<LLMConfig | null> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/llm/config`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/llm/config`, {
       signal: AbortSignal.timeout(4000),
     });
     if (!resp.ok) return null;
@@ -89,7 +257,7 @@ export async function updateLLMConfig(params: {
   save_to_env: boolean;
 }): Promise<{ ok: boolean; message: string }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/llm/config`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/llm/config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
@@ -104,13 +272,69 @@ export async function updateLLMConfig(params: {
   }
 }
 
+export async function fetchSessions(): Promise<SessionListResponse | null> {
+  try {
+    const resp = await authFetch(`${API_BASE}/api/v1/sessions`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as SessionListResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchSessionHistory(
+  sessionId: string
+): Promise<SessionHistoryResponse | null> {
+  try {
+    const resp = await authFetch(
+      `${API_BASE}/api/v1/sessions/${encodeURIComponent(sessionId)}/history`,
+      { signal: AbortSignal.timeout(6000) }
+    );
+    if (!resp.ok) return null;
+    return (await resp.json()) as SessionHistoryResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function renameSession(
+  sessionId: string,
+  title: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const resp = await authFetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    });
+    if (!resp.ok) return { ok: false, error: await extractErrorMessage(resp) };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
 export async function clearSession(sessionId: string): Promise<void> {
   try {
-    await fetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+    await authFetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     });
   } catch {
     // ignore network errors when clearing session
+  }
+}
+
+export async function stopChatStream(sessionId: string): Promise<void> {
+  try {
+    await authFetch(`${API_BASE}/api/v1/chat/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+  } catch {
+    // ignore network errors when stopping stream
   }
 }
 
@@ -120,7 +344,7 @@ export async function uploadDocument(
   try {
     const formData = new FormData();
     formData.append('file', file);
-    const resp = await fetch(`${API_BASE}/api/v1/documents/upload`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/documents/upload`, {
       method: 'POST',
       body: formData,
     });
@@ -139,7 +363,7 @@ export async function deleteVectorChunks(payload: {
   chunk_ids?: string[];
 }): Promise<{ ok: boolean; message: string }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/documents/chunks`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/documents/chunks`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -156,7 +380,7 @@ export async function deleteVectorChunks(payload: {
 
 export async function resetVectorStore(): Promise<{ ok: boolean; message: string }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/documents/reset`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/documents/reset`, {
       method: 'POST',
     });
     if (!resp.ok) {
@@ -176,7 +400,7 @@ export async function uploadAnalyticsDataset(
     const formData = new FormData();
     formData.append('session_id', sessionId);
     formData.append('file', file);
-    const resp = await fetch(`${API_BASE}/api/v1/analytics/upload`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/analytics/upload`, {
       method: 'POST',
       body: formData,
     });
@@ -198,12 +422,25 @@ export async function uploadAnalyticsDataset(
   }
 }
 
+export async function fetchSessionDatasets(sessionId: string): Promise<DatasetProfile[]> {
+  try {
+    const resp = await authFetch(
+      `${API_BASE}/api/v1/analytics/datasets/${encodeURIComponent(sessionId)}`,
+      { signal: AbortSignal.timeout(5000) }
+    );
+    if (!resp.ok) return [];
+    return (await resp.json()) as DatasetProfile[];
+  } catch {
+    return [];
+  }
+}
+
 export async function deleteAnalyticsDataset(
   sessionId: string,
   datasetId: string
 ): Promise<void> {
   try {
-    await fetch(
+    await authFetch(
       `${API_BASE}/api/v1/analytics/datasets/${encodeURIComponent(sessionId)}/${encodeURIComponent(datasetId)}`,
       { method: 'DELETE' }
     );
@@ -237,9 +474,11 @@ export async function exportAnalyticsExcel(params: {
   dataset_id?: string;
   include_raw_data?: boolean;
   report_title?: string;
+  department?: string;
+  prepared_by?: string;
 }): Promise<{ ok: boolean; fileName?: string; error?: string }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/analytics/export/xlsx`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/analytics/export/xlsx`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -290,7 +529,7 @@ export async function streamChat(
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  const resp = await fetch(`${API_BASE}/api/v1/chat/stream`, {
+  const resp = await authFetch(`${API_BASE}/api/v1/chat/stream`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -395,7 +634,7 @@ export async function screenCVBatch(
     for (const file of files) {
       formData.append('files', file);
     }
-    const resp = await fetch(`${API_BASE}/api/v1/cv/screen`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/cv/screen`, {
       method: 'POST',
       body: formData,
     });
@@ -415,7 +654,7 @@ export async function screenCVText(params: {
   file_name: string;
 }): Promise<{ ok: boolean; data?: CVScreeningResult; error?: string }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/cv/screen-text`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/cv/screen-text`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
@@ -463,7 +702,7 @@ export async function createInterviewRoom(params: {
   company_culture_query?: string;
 }): Promise<{ ok: boolean; data?: InterviewRoomDetail; error?: string }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/interview/rooms`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -486,7 +725,7 @@ export async function listInterviewRooms(): Promise<{
   error?: string;
 }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/interview/rooms`, {
       headers: buildHrHeaders(),
     });
     if (!resp.ok) {
@@ -504,7 +743,7 @@ export async function fetchInterviewRoomDetail(roomId: string): Promise<{
   error?: string;
 }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}`, {
       headers: buildHrHeaders(),
     });
     if (!resp.ok) {
@@ -518,7 +757,7 @@ export async function fetchInterviewRoomDetail(roomId: string): Promise<{
 
 export async function deleteInterviewRoom(roomId: string): Promise<{ ok: boolean; error?: string }> {
   try {
-    const resp = await fetch(`${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}`, {
+    const resp = await authFetch(`${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}`, {
       method: 'DELETE',
       headers: buildHrHeaders(),
     });

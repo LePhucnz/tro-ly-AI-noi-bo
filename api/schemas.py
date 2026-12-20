@@ -74,10 +74,31 @@ class SessionHistoryResponse(BaseModel):
     messages: List[SessionMessageSchema]
 
 
+class SessionSummarySchema(BaseModel):
+    """Tóm tắt metadata của một phiên hội thoại."""
+    session_id: str
+    title: str
+    message_count: int
+    created_at: float
+    updated_at: float
+
+
+class RenameSessionRequest(BaseModel):
+    """Yêu cầu đổi tên hiển thị của một phiên hội thoại."""
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+class StopChatRequest(BaseModel):
+    """Yêu cầu dừng chủ động tác vụ AI đang trả lời cho một phiên."""
+    session_id: str = Field(..., min_length=1, max_length=128)
+
+
 class SessionListResponse(BaseModel):
     """Danh sách các session_id hiện hữu."""
     active_sessions: List[str]
     total_sessions: int
+    sessions: List[SessionSummarySchema] = Field(default_factory=list)
+    streaming_sessions: List[str] = Field(default_factory=list)
 
 
 class ClearSessionResponse(BaseModel):

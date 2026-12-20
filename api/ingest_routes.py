@@ -12,11 +12,13 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 
+from core.auth_schemas import UserPublic
 from core.config import get_settings
 from core.exceptions import (
     DocumentIngestionError,
@@ -28,19 +30,22 @@ from documents.hasher import DocumentHasher
 from documents.ingestion import DocumentIngestionPipeline, IngestionResult
 from documents.loader_factory import DocumentLoaderFactory
 from rag.vector_store import ChromaVectorStoreManager, get_vector_store_manager
+from services.auth_service import get_optional_current_user
 
 logger = logging.getLogger("api_ingest_routes")
 router = APIRouter(prefix="/api/v1/documents", tags=["Document Ingestion & Vector Store"])
 
-# Singleton instances
-_ingestion_pipeline: Optional[DocumentIngestionPipeline] = None
+# Per-user ingestion pipelines (tránh hash registry của user A chặn user B nạp cùng tệp)
+_ingestion_pipelines: Dict[str, DocumentIngestionPipeline] = {}
+_pipeline_lock = threading.Lock()
 
 
-def get_ingestion_pipeline() -> DocumentIngestionPipeline:
-    global _ingestion_pipeline
-    if _ingestion_pipeline is None:
-        _ingestion_pipeline = DocumentIngestionPipeline()
-    return _ingestion_pipeline
+def get_ingestion_pipeline(user_id: Optional[str] = None) -> DocumentIngestionPipeline:
+    owner_key = (user_id or "").strip() or "__default__"
+    with _pipeline_lock:
+        if owner_key not in _ingestion_pipelines:
+            _ingestion_pipelines[owner_key] = DocumentIngestionPipeline()
+        return _ingestion_pipelines[owner_key]
 
 
 # --- Pydantic Schemas ---
@@ -84,6 +89,7 @@ class DeleteChunksRequest(BaseModel):
 )
 async def upload_document(
     file: UploadFile = File(..., description="Tệp tài liệu cần nạp vào cơ sở tri thức"),
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
 ) -> IngestResponse:
     """
     Endpoint tải lên tài liệu mới vào hệ thống RAG:
@@ -116,8 +122,9 @@ async def upload_document(
         with open(temp_file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
-        pipeline = get_ingestion_pipeline()
-        vstore = get_vector_store_manager()
+        uid = current_user.user_id if current_user else None
+        pipeline = get_ingestion_pipeline(user_id=uid)
+        vstore = get_vector_store_manager(user_id=uid)
 
         # Thực thi pipeline nạp tài liệu
         result: IngestionResult = pipeline.process_file(
@@ -167,10 +174,13 @@ async def upload_document(
     summary="Thống kê Vector Database",
     description="Xem tổng số lượng vector chunks, tên collection và đường dẫn persistent storage.",
 )
-async def get_vector_store_stats() -> VectorStoreStatsResponse:
-    """Trả về thông tin chi tiết về ChromaDB Vector Store."""
+async def get_vector_store_stats(
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> VectorStoreStatsResponse:
+    """Trả về thông tin chi tiết về ChromaDB Vector Store của người dùng hiện tại."""
     settings = get_settings()
-    vstore = get_vector_store_manager()
+    uid = current_user.user_id if current_user else None
+    vstore = get_vector_store_manager(user_id=uid)
     total_count = vstore.count()
 
     return VectorStoreStatsResponse(
@@ -187,11 +197,14 @@ async def get_vector_store_stats() -> VectorStoreStatsResponse:
     summary="Reset Vector Database",
     description="Xóa toàn bộ các chunks trong collection hiện tại của ChromaDB.",
 )
-async def reset_vector_store() -> Dict[str, Any]:
-    """Xóa trắng collection hiện tại phục vụ thử nghiệm lại."""
-    vstore = get_vector_store_manager()
+async def reset_vector_store(
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Xóa trắng collection của người dùng hiện tại."""
+    uid = current_user.user_id if current_user else None
+    vstore = get_vector_store_manager(user_id=uid)
     vstore.reset()
-    pipeline = get_ingestion_pipeline()
+    pipeline = get_ingestion_pipeline(user_id=uid)
     pipeline.registry.clear()
 
     return {
@@ -206,9 +219,13 @@ async def reset_vector_store() -> Dict[str, Any]:
     summary="Liệt kê Vector Chunks",
     description="Trả về danh sách các tệp và vector chunks đang lưu trong ChromaDB.",
 )
-async def list_vector_chunks(limit: int = 500) -> Dict[str, Any]:
-    """Liệt kê các chunks và thống kê theo từng tệp nguồn."""
-    vstore = get_vector_store_manager()
+async def list_vector_chunks(
+    limit: int = 500,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Liệt kê các chunks và thống kê theo từng tệp nguồn của người dùng hiện tại."""
+    uid = current_user.user_id if current_user else None
+    vstore = get_vector_store_manager(user_id=uid)
     chunks = vstore.list_chunks(limit=limit)
 
     files_map: Dict[str, int] = {}
@@ -233,10 +250,14 @@ async def list_vector_chunks(limit: int = 500) -> Dict[str, Any]:
     summary="Xóa Vector Chunks",
     description="Xóa các vector chunks cụ thể theo chunk_ids hoặc toàn bộ chunks của một file_name.",
 )
-async def delete_vector_chunks(payload: DeleteChunksRequest) -> Dict[str, Any]:
-    """Xóa từng chunk hoặc toàn bộ chunks của một tệp khỏi ChromaDB."""
-    vstore = get_vector_store_manager()
-    pipeline = get_ingestion_pipeline()
+async def delete_vector_chunks(
+    payload: DeleteChunksRequest,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Xóa từng chunk hoặc toàn bộ chunks của một tệp khỏi ChromaDB của người dùng hiện tại."""
+    uid = current_user.user_id if current_user else None
+    vstore = get_vector_store_manager(user_id=uid)
+    pipeline = get_ingestion_pipeline(user_id=uid)
     deleted_count = 0
 
     if payload.file_name:

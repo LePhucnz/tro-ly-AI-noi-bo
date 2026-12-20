@@ -6,13 +6,14 @@ thông qua sse-starlette, cung cấp endpoint quản lý phiên và lịch sử 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -21,11 +22,17 @@ from api.schemas import (
     ChatRequest,
     ClearSessionResponse,
     HealthCheckResponse,
+    RenameSessionRequest,
     SessionHistoryResponse,
     SessionListResponse,
     SessionMessageSchema,
+    SessionSummarySchema,
+    StopChatRequest,
 )
+from core.auth_schemas import UserPublic
 from core.config import get_settings
+from services.auth_service import get_optional_current_user, scope_session_key
+from services.chat_stream_manager import get_chat_stream_manager
 from services.memory import get_memory_manager
 from services.rag_coordinator import RAGCoordinator
 from services.rag_core_interface import get_rag_core
@@ -44,6 +51,7 @@ router = APIRouter(prefix="/api/v1", tags=["RAG Assistant & Streaming"])
 async def chat_stream_endpoint(
     request: Request,
     payload: ChatRequest,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
 ) -> EventSourceResponse:
     """
     Endpoint chính xử lý Streaming phản hồi theo thời gian thực.
@@ -66,31 +74,52 @@ async def chat_stream_endpoint(
         )
 
     coordinator = RAGCoordinator()
+    uid = current_user.user_id if current_user else None
+    stream_manager = get_chat_stream_manager()
+
+    # Tách luồng sinh AI ra asyncio.Task độc lập để khi client đóng/đổi tab vẫn chạy đến hết và lưu SQLite
+    job, queue = stream_manager.start_job(
+        owner_id=uid,
+        session_id=clean_session_id,
+        event_aiter=coordinator.stream_chat(
+            session_id=clean_session_id,
+            query=clean_query,
+            strategy=payload.strategy,
+            k=payload.k,
+            threshold=payload.threshold,
+            dataset_id=payload.dataset_id,
+            user_id=uid,
+        ),
+    )
 
     async def event_generator() -> AsyncIterator[dict[str, Any]]:
-        """Bọc luồng stream và lắng nghe sự kiện client ngắt kết nối."""
+        """Đọc sự kiện từ background job; nếu client ngắt kết nối chỉ unsubscribe chứ KHÔNG hủy AI."""
         try:
-            async for sse_event in coordinator.stream_chat(
-                session_id=clean_session_id,
-                query=clean_query,
-                strategy=payload.strategy,
-                k=payload.k,
-                threshold=payload.threshold,
-                dataset_id=payload.dataset_id,
-            ):
-                # Kiểm tra nếu client đã ngắt kết nối đột ngột
-                if await request.is_disconnected():
-                    logger.warning("Client đã ngắt kết nối giữa chừng cho session: %s", clean_session_id)
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        logger.info(
+                            "Client rời kết nối SSE của session %s — tác vụ AI vẫn tiếp tục chạy ngầm.",
+                            clean_session_id,
+                        )
+                        break
+                    continue
+
+                if item is None:
                     break
-
-                yield sse_event
-
+                yield item
+        except asyncio.CancelledError:
+            logger.info("SSE generator bị đóng cho session %s — tác vụ AI vẫn tiếp tục chạy ngầm.", clean_session_id)
         except Exception as exc:
             logger.exception("Lỗi bất thường trong luồng event_generator: %s", exc)
             yield {
                 "event": "error",
                 "data": f'{{"error": "Lỗi luồng stream: {str(exc)}"}}',
             }
+        finally:
+            stream_manager.unsubscribe(job, queue)
 
     return EventSourceResponse(
         event_generator(),
@@ -109,7 +138,10 @@ async def chat_stream_endpoint(
     summary="Non-Streaming Chat Endpoint",
     description="Nhận câu trả lời hoàn chỉnh cùng nguồn tham khảo theo phương thức HTTP đồng bộ",
 )
-async def chat_sync_endpoint(payload: ChatRequest) -> ChatNonStreamingResponse:
+async def chat_sync_endpoint(
+    payload: ChatRequest,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> ChatNonStreamingResponse:
     """Endpoint đồng bộ dành cho các client không hỗ trợ SSE streaming."""
     clean_query = payload.query.strip()
     if not clean_query:
@@ -126,6 +158,7 @@ async def chat_sync_endpoint(payload: ChatRequest) -> ChatNonStreamingResponse:
         )
 
     coordinator = RAGCoordinator()
+    uid = current_user.user_id if current_user else None
     result = await coordinator.get_response_sync(
         session_id=clean_session_id,
         query=clean_query,
@@ -133,8 +166,28 @@ async def chat_sync_endpoint(payload: ChatRequest) -> ChatNonStreamingResponse:
         k=payload.k,
         threshold=payload.threshold,
         dataset_id=payload.dataset_id,
+        user_id=uid,
     )
     return ChatNonStreamingResponse(**result)
+
+
+@router.post(
+    "/chat/stop",
+    summary="Dừng chủ động tác vụ AI đang trả lời",
+    description="Hủy tác vụ streaming ngầm của phiên chat khi người dùng bấm nút Dừng (Stop).",
+)
+async def stop_chat_endpoint(
+    payload: StopChatRequest,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Dừng tác vụ sinh câu trả lời ngầm cho session_id thuộc người dùng hiện tại."""
+    clean_sid = payload.session_id.strip()
+    uid = current_user.user_id if current_user else None
+    stopped = get_chat_stream_manager().stop_job(owner_id=uid, session_id=clean_sid)
+    return {
+        "session_id": clean_sid,
+        "stopped": stopped,
+    }
 
 
 @router.get(
@@ -143,13 +196,20 @@ async def chat_sync_endpoint(payload: ChatRequest) -> ChatNonStreamingResponse:
     summary="Danh sách phiên hội thoại",
     description="Lấy danh sách các session_id hiện đang được lưu trong MemoryManager",
 )
-async def list_sessions() -> SessionListResponse:
-    """Trả về danh sách tất cả các phiên làm việc đang hoạt động."""
+async def list_sessions(
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> SessionListResponse:
+    """Trả về danh sách các phiên làm việc thuộc về người dùng hiện tại."""
     memory = get_memory_manager()
-    sessions = memory.list_active_sessions()
+    uid = current_user.user_id if current_user else None
+    summaries = memory.list_sessions_summary(owner_id=uid)
+    sessions = [s["session_id"] for s in summaries]
+    streaming_sessions = get_chat_stream_manager().list_streaming_sessions(owner_id=uid)
     return SessionListResponse(
         active_sessions=sessions,
         total_sessions=len(sessions),
+        sessions=[SessionSummarySchema(**s) for s in summaries],
+        streaming_sessions=streaming_sessions,
     )
 
 
@@ -159,10 +219,14 @@ async def list_sessions() -> SessionListResponse:
     summary="Lịch sử hội thoại của một phiên",
     description="Truy xuất toàn bộ danh sách tin nhắn và nguồn tham khảo của một session_id",
 )
-async def get_session_history(session_id: str) -> SessionHistoryResponse:
-    """Lấy chi tiết lịch sử tin nhắn của session cụ thể."""
+async def get_session_history(
+    session_id: str,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> SessionHistoryResponse:
+    """Lấy chi tiết lịch sử tin nhắn của session thuộc người dùng hiện tại."""
     memory = get_memory_manager()
-    history = memory.get_history(session_id=session_id)
+    uid = current_user.user_id if current_user else None
+    history = memory.get_history(session_id=session_id, owner_id=uid)
     return SessionHistoryResponse(
         session_id=session_id,
         total_messages=len(history),
@@ -179,17 +243,47 @@ async def get_session_history(session_id: str) -> SessionHistoryResponse:
     )
 
 
+@router.patch(
+    "/sessions/{session_id}",
+    summary="Đổi tên hiển thị của phiên hội thoại",
+)
+async def rename_session(
+    session_id: str,
+    payload: RenameSessionRequest,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> Dict[str, Any]:
+    """Đổi tiêu đề hiển thị cho một phiên chat thuộc người dùng hiện tại."""
+    memory = get_memory_manager()
+    uid = current_user.user_id if current_user else None
+    updated = memory.rename_session(session_id=session_id, title=payload.title, owner_id=uid)
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy phiên hội thoại.",
+        )
+    return {
+        "session_id": session_id,
+        "title": " ".join(payload.title.split())[:120],
+        "updated": True,
+    }
+
+
 @router.delete(
     "/sessions/{session_id}",
     response_model=ClearSessionResponse,
     summary="Xóa phiên hội thoại",
     description="Xóa sạch lịch sử trao đổi của session_id khỏi bộ nhớ",
 )
-async def clear_session(session_id: str) -> ClearSessionResponse:
-    """Xóa bỏ phiên làm việc khỏi bộ nhớ RAM."""
+async def clear_session(
+    session_id: str,
+    current_user: Optional[UserPublic] = Depends(get_optional_current_user),
+) -> ClearSessionResponse:
+    """Xóa bỏ phiên làm việc của người dùng hiện tại."""
     memory = get_memory_manager()
-    cleared = memory.clear_session(session_id)
-    get_dataset_store().clear_session_datasets(session_id)
+    uid = current_user.user_id if current_user else None
+    get_chat_stream_manager().stop_job(owner_id=uid, session_id=session_id)
+    cleared = memory.clear_session(session_id, owner_id=uid)
+    get_dataset_store().clear_session_datasets(scope_session_key(session_id, uid))
     return ClearSessionResponse(
         session_id=session_id,
         cleared=cleared,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
 from core.config import get_settings
@@ -101,6 +102,19 @@ class CleanRAGCore(BaseRAGCore):
         self.vector_store_manager = vector_store_manager or get_vector_store_manager()
         self.retriever = retriever or AdvancedRetriever(self.vector_store_manager)
         self.settings = get_settings()
+        self._user_retrievers: Dict[str, AdvancedRetriever] = {}
+        self._retriever_lock = threading.RLock()
+
+    def _get_retriever_for_user(self, user_id: Optional[str]) -> AdvancedRetriever:
+        """Lấy AdvancedRetriever trỏ đúng vào ChromaDB collection riêng của `user_id`."""
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return self.retriever
+        with self._retriever_lock:
+            if clean_uid not in self._user_retrievers:
+                user_vstore = get_vector_store_manager(user_id=clean_uid)
+                self._user_retrievers[clean_uid] = AdvancedRetriever(user_vstore)
+            return self._user_retrievers[clean_uid]
 
     async def retrieve_documents(
         self,
@@ -108,6 +122,7 @@ class CleanRAGCore(BaseRAGCore):
         strategy: Union[RetrieverStrategy, str] = RetrieverStrategy.similarity,
         k: int = 4,
         threshold: float = 0.5,
+        user_id: Optional[str] = None,
     ) -> List[SourceCitation]:
         """
         Truy vấn tài liệu từ Vector Store theo chiến lược đã chọn và chuẩn hóa sang SourceCitation.
@@ -116,16 +131,18 @@ class CleanRAGCore(BaseRAGCore):
         :param strategy: 'similarity' | 'mmr' | 'similarity_score_threshold'.
         :param k: Số lượng tài liệu cần lấy.
         :param threshold: Ngưỡng lọc độ tương đồng.
+        :param user_id: Nếu truyền, truy vấn riêng collection của người dùng đó.
         :return: Danh sách SourceCitation minh bạch nguồn gốc.
         """
         # Chuyển đổi RetrieverStrategy enum sang chuỗi nếu cần
         strat_str = strategy.value if isinstance(strategy, RetrieverStrategy) else str(strategy)
+        target_retriever = self._get_retriever_for_user(user_id)
 
         # Chạy truy vấn bất đồng bộ qua threadpool để tránh chặn event loop
         loop = asyncio.get_running_loop()
         docs: List[Document] = await loop.run_in_executor(
             None,
-            lambda: self.retriever.retrieve(
+            lambda: target_retriever.retrieve(
                 query=query,
                 strategy=strat_str,
                 k=k,

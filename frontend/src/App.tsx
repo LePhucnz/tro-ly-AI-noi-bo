@@ -84,6 +84,7 @@ function MainWorkspace() {
       <main className="flex-1 min-w-0">
         {appMode === 'chat' ? (
           <ChatView
+            sessionId={chat.sessionId}
             messages={chat.messages}
             isStreaming={chat.isStreaming}
             ragConfig={ragConfig}

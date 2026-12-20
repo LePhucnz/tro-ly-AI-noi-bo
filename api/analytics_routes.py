@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from urllib.parse import quote
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
 
 from core.analytics_schemas import (
     AnalyticsAnalyzeRequest,
     AnalyticsAnalyzeResponse,
+    AnalyticsExportRequest,
     DatasetProfile,
 )
+from services.excel_report_exporter import export_analytics_to_xlsx
 from services.revenue_analytics import get_revenue_analytics_service
 from services.revenue_dataset_store import get_dataset_store
 
@@ -108,4 +111,50 @@ async def analyze_revenue_dataset(payload: AnalyticsAnalyzeRequest) -> Analytics
         answer="".join(answer_parts),
         analytics=analytics_payload,
         citations=[c.to_dict() for c in citations],
+    )
+
+
+@router.post(
+    "/export/xlsx",
+    summary="Xuất báo cáo phân tích số liệu ra tệp chuẩn (.xlsx)",
+    description=(
+        "Sinh tệp Excel gồm các sheet Tong_Quan_KPI, Bang_Tong_Hop, Du_Lieu_Bieu_Do "
+        "(kèm biểu đồ Excel gốc) và Du_Lieu_Goc_Lam_Sach (nếu dataset còn trong phiên)."
+    ),
+)
+async def export_analytics_excel(payload: AnalyticsExportRequest) -> Response:
+    """Xuất kết quả phân tích số liệu sang tệp báo cáo chuẩn .xlsx."""
+    raw_df = None
+    if payload.include_raw_data and payload.session_id and payload.session_id.strip():
+        target_ds_id = (payload.dataset_id or payload.analytics.dataset_id or "").strip() or None
+        stored = get_dataset_store().get_dataset(
+            session_id=payload.session_id.strip(),
+            dataset_id=target_ds_id,
+        )
+        if stored is not None:
+            raw_df = stored.dataframe
+
+    xlsx_bytes, ascii_filename, sheet_names = export_analytics_to_xlsx(
+        payload=payload.analytics,
+        query=payload.query,
+        narrative=payload.narrative,
+        dataframe=raw_df,
+        include_raw_data=payload.include_raw_data,
+        report_title=payload.report_title,
+        department=payload.department,
+        prepared_by=payload.prepared_by,
+    )
+
+    content_disposition = (
+        f'attachment; filename="{ascii_filename}"; '
+        f"filename*=UTF-8''{quote(ascii_filename)}"
+    )
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": content_disposition,
+            "X-Report-Sheets": ",".join(sheet_names),
+            "Access-Control-Expose-Headers": "Content-Disposition, X-Report-Sheets",
+        },
     )

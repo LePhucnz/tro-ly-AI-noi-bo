@@ -144,3 +144,39 @@ class AnalyticsAnalyzeResponse(BaseModel):
     answer: str
     analytics: AnalyticsPayload
     citations: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class AnalyticsExportRequest(BaseModel):
+    """Yêu cầu xuất kết quả phân tích số liệu ra tệp báo cáo chuẩn (.xlsx)."""
+    analytics: AnalyticsPayload = Field(..., description="Gói dữ liệu phân tích (KPI, biểu đồ, bảng tổng hợp)")
+    query: Optional[str] = Field(default=None, max_length=4000, description="Câu hỏi phân tích của người dùng")
+    narrative: Optional[str] = Field(default=None, description="Nội dung nhận xét tổng kết AI đã sinh ra")
+    session_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="Mã phiên để tra cứu dữ liệu gốc đã làm sạch trong SessionDatasetStore",
+    )
+    dataset_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="Định danh dataset (fallback sang analytics.dataset_id nếu để trống)",
+    )
+    include_raw_data: bool = Field(
+        default=True,
+        description="Có đính kèm sheet dữ liệu gốc đã làm sạch hay không",
+    )
+    report_title: str = Field(
+        default="BÁO CÁO PHÂN TÍCH DỮ LIỆU NỘI BỘ",
+        max_length=200,
+        description="Tiêu đề chính trên banner báo cáo Excel",
+    )
+    department: Optional[str] = Field(
+        default=None,
+        max_length=120,
+        description="Phòng ban tùy chọn (chỉ hiển thị khi có giá trị)",
+    )
+    prepared_by: Optional[str] = Field(
+        default=None,
+        max_length=120,
+        description="Người lập báo cáo tùy chọn (chỉ hiển thị khi có giá trị)",
+    )

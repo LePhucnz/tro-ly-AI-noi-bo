@@ -15,12 +15,17 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   BarChart3,
+  Check,
+  Download,
   FileSpreadsheet,
+  Loader2,
   PieChart as PieChartIcon,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import { exportAnalyticsExcel } from '../services/api';
 import type { AnalyticsPayload, ChartSpec } from '../types/api';
 
 const PIE_COLORS = [
@@ -248,14 +253,61 @@ function ChartCard({ chart }: { chart: ChartSpec }) {
 
 interface RevenueChartPanelProps {
   analytics: AnalyticsPayload;
+  query?: string;
+  narrative?: string;
+  sessionId?: string;
+  isStreaming?: boolean;
 }
 
-export const RevenueChartPanel: React.FC<RevenueChartPanelProps> = ({ analytics }) => {
+export const RevenueChartPanel: React.FC<RevenueChartPanelProps> = ({
+  analytics,
+  query,
+  narrative,
+  sessionId,
+  isStreaming = false,
+}) => {
+  const [exporting, setExporting] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const handleExportExcel = async () => {
+    if (exporting || isStreaming) return;
+    setExporting(true);
+    setExportFeedback(null);
+    try {
+      const res = await exportAnalyticsExcel({
+        analytics,
+        query,
+        narrative,
+        session_id: sessionId,
+        dataset_id: analytics.dataset_id,
+        include_raw_data: true,
+        report_title: 'BÁO CÁO PHÂN TÍCH DỮ LIỆU NỘI BỘ',
+      });
+      if (res.ok) {
+        setExportFeedback({
+          type: 'ok',
+          text: `Đã tải ${res.fileName || 'báo cáo .xlsx'}`,
+        });
+        window.setTimeout(() => setExportFeedback(null), 3500);
+      } else {
+        setExportFeedback({
+          type: 'err',
+          text: res.error || 'Không thể xuất tệp báo cáo Excel.',
+        });
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="mb-4 space-y-3">
-      {/* Header nguồn dữ liệu */}
+      {/* Header nguồn dữ liệu & nút xuất báo cáo Excel */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F0F4F9] px-3.5 py-2 text-xs text-[#444746]">
-        <div className="flex items-center gap-2 font-medium text-[#0B57D0]">
+        <div className="flex flex-wrap items-center gap-2 font-medium text-[#0B57D0]">
           <FileSpreadsheet className="w-4 h-4 shrink-0" />
           <span>{analytics.file_name}</span>
           {analytics.sheet_name && (
@@ -264,16 +316,49 @@ export const RevenueChartPanel: React.FC<RevenueChartPanelProps> = ({ analytics 
             </span>
           )}
         </div>
-        <span className="text-[11px] text-[#5F6368]">
-          {analytics.row_count.toLocaleString('vi-VN')} dòng phân tích
-          {analytics.evaluated_formula_cells && analytics.evaluated_formula_cells > 0
-            ? ` • Đã tính ${analytics.evaluated_formula_cells} ô công thức`
-            : ''}
-          {analytics.excluded_summary_rows && analytics.excluded_summary_rows > 0
-            ? ` • Đã lọc ${analytics.excluded_summary_rows} dòng tổng`
-            : ''}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-[#5F6368]">
+            {analytics.row_count.toLocaleString('vi-VN')} dòng phân tích
+            {analytics.evaluated_formula_cells && analytics.evaluated_formula_cells > 0
+              ? ` • Đã tính ${analytics.evaluated_formula_cells} ô công thức`
+              : ''}
+            {analytics.excluded_summary_rows && analytics.excluded_summary_rows > 0
+              ? ` • Đã lọc ${analytics.excluded_summary_rows} dòng tổng`
+              : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleExportExcel()}
+            disabled={exporting || isStreaming}
+            title="Xuất báo cáo chuẩn Excel (.xlsx) gồm KPI, bảng tổng hợp, biểu đồ và dữ liệu làm sạch"
+            className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#D3E3FD] px-3 py-1 text-[11px] font-semibold text-[#0B57D0] hover:bg-[#E8F0FE] disabled:opacity-50 disabled:cursor-not-allowed transition-colors shadow-sm"
+          >
+            {exporting ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Đang xuất...</span>
+              </>
+            ) : exportFeedback?.type === 'ok' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-[#137333]" />
+                <span className="text-[#137333]">Đã xuất .xlsx</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" />
+                <span>Xuất Excel (.xlsx)</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
+
+      {/* Phản hồi lỗi khi xuất Excel */}
+      {exportFeedback?.type === 'err' && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700">
+          ⚠️ {exportFeedback.text}
+        </div>
+      )}
 
       {/* Hàng KPI Cards */}
       {analytics.kpis && analytics.kpis.length > 0 && (
@@ -315,6 +400,21 @@ export const RevenueChartPanel: React.FC<RevenueChartPanelProps> = ({ analytics 
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Lưu ý & đính chính dữ liệu (đồng bộ với sheet Tong_Quan_KPI) */}
+      {analytics.data_notes && analytics.data_notes.length > 0 && (
+        <div className="rounded-xl border border-[#F9AB00]/50 bg-[#FEF7E0] px-3.5 py-2.5 text-xs text-[#7A4F01] space-y-1">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>Lưu ý & đính chính dữ liệu</span>
+          </div>
+          <ul className="list-disc list-inside space-y-0.5">
+            {analytics.data_notes.map((note, idx) => (
+              <li key={idx}>{note}</li>
+            ))}
+          </ul>
         </div>
       )}
 

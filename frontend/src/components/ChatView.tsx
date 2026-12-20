@@ -109,6 +109,7 @@ function CitationsBlock({ citations }: { citations: Citation[] }) {
 }
 
 interface ChatViewProps {
+  sessionId?: string;
   messages: ChatMessage[];
   isStreaming: boolean;
   ragConfig: RAGConfig;
@@ -125,6 +126,7 @@ interface ChatViewProps {
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  sessionId,
   messages,
   isStreaming,
   ragConfig,
@@ -286,6 +288,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {messages.map((msg, idx) => {
                 const isLastAssistant =
                   msg.role === 'assistant' && idx === messages.length - 1;
+                const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                const userQuery = prevMsg?.role === 'user' ? prevMsg.content : undefined;
                 return (
                   <div key={msg.id} className="flex gap-4 items-start">
                     {msg.role === 'user' ? (
@@ -311,7 +315,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </div>
                       ) : (
                         <div className="text-[15px] text-[#1F1F1F]">
-                          {msg.analytics && <RevenueChartPanel analytics={msg.analytics} />}
+                          {msg.analytics && (
+                            <RevenueChartPanel
+                              analytics={msg.analytics}
+                              query={userQuery}
+                              narrative={msg.content}
+                              sessionId={sessionId}
+                              isStreaming={isLastAssistant && isStreaming}
+                            />
+                          )}
 
                           {msg.error ? (
                             <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">

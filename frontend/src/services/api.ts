@@ -212,6 +212,72 @@ export async function deleteAnalyticsDataset(
   }
 }
 
+function extractFilenameFromDisposition(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;\s]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].replace(/^["']|["']$/g, ''));
+    } catch {
+      return utf8Match[1];
+    }
+  }
+  const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
+  if (plainMatch && plainMatch[1]) {
+    return plainMatch[1].trim();
+  }
+  return fallback;
+}
+
+export async function exportAnalyticsExcel(params: {
+  analytics: AnalyticsPayload;
+  query?: string;
+  narrative?: string;
+  session_id?: string;
+  dataset_id?: string;
+  include_raw_data?: boolean;
+  report_title?: string;
+}): Promise<{ ok: boolean; fileName?: string; error?: string }> {
+  try {
+    const resp = await fetch(`${API_BASE}/api/v1/analytics/export/xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        include_raw_data: true,
+        report_title: 'BÁO CÁO PHÂN TÍCH DỮ LIỆU NỘI BỘ',
+        ...params,
+      }),
+    });
+    if (!resp.ok) {
+      let detail = await parseError(resp);
+      try {
+        const cloned = await resp.clone().json();
+        if (cloned?.message) detail = String(cloned.message);
+        else if (cloned?.detail) detail = String(cloned.detail);
+      } catch {
+        // fallback to parseError text
+      }
+      return { ok: false, error: detail };
+    }
+    const blob = await resp.blob();
+    const fileName = extractFilenameFromDisposition(
+      resp.headers.get('Content-Disposition'),
+      'Bao_cao_phan_tich_du_lieu.xlsx'
+    );
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    return { ok: true, fileName };
+  } catch (err) {
+    return { ok: false, error: `Không thể xuất tệp Excel: ${String(err)}` };
+  }
+}
+
 export async function streamChat(
   params: {
     session_id: string;

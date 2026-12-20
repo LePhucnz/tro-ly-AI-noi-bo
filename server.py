@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from api.auth_routes import router as auth_router
 from api.routes import router as api_router
 from api.ingest_routes import router as ingest_router
 from api.cv_routes import router as cv_router
@@ -66,6 +67,7 @@ app.add_middleware(
 )
 
 # Đăng ký Routers
+app.include_router(auth_router)
 app.include_router(api_router)
 app.include_router(ingest_router)
 app.include_router(cv_router)

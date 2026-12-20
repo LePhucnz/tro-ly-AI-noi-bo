@@ -17,7 +17,8 @@ chromadb>=0.4.22
 sentence-transformers>=2.6.0
 rank-bm25>=0.2.2
 
-# --- Document Loaders & LLM Clients ---
+# --- Document Loaders, Excel Export & LLM/Speech Clients ---
+# (Lưu ý: Xác thực JWT HS256 / PBKDF2-HMAC-SHA256, SQLite & chạy ngầm SSE dùng Python stdlib)
 pypdf>=4.0.0
 python-docx>=1.1.0
 docx2txt>=0.8

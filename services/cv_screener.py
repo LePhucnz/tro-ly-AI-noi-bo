@@ -9,12 +9,16 @@ Phân hệ Sàng lọc CV (CV Screening Core):
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+import httpx
+
+from core.config import get_settings
 from core.cv_schemas import (
     CandidateEducation,
     CandidateInfo,
@@ -606,13 +610,135 @@ class CVScorer:
         return None
 
 
+_ACTION_LINE_KEYWORDS = (
+    "xây dựng", "thiết kế", "phát triển", "tối ưu", "triển khai", "quản lý",
+    "giảm", "tăng", "phục vụ", "phụ trách", "tích hợp", "vận hành", "nghiên cứu",
+    "chịu trách nhiệm", "hoàn thành", "lập trình", "cải thiện", "tự động",
+    "built", "designed", "developed", "optimized", "deployed", "managed",
+    "reduced", "increased", "led", "implemented", "integrated", "created",
+)
+
+_COMPANY_LINE_RE = re.compile(
+    r"(?:công ty|tập đoàn|ngân hàng|viện|trung tâm|startup|studio|agency|lab|"
+    r"corp(?:oration)?|company|inc\.?|ltd\.?|llc|jsc|technologies|solutions|software)",
+    re.IGNORECASE,
+)
+
+_METRIC_HINT_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:%|ms|s\b|giây|phút|k\b|m\b|người dùng|users?|triệu|tỷ|khách|dự án|req|qps|rps)\b", re.IGNORECASE)
+
+_GENERIC_CONTACT_OR_HEADER_RE = re.compile(
+    r"^(?:email|e-mail|điện thoại|phone|mobile|sđt|địa chỉ|address|location|github|linkedin|"
+    r"website|portfolio|tóm tắt|mục tiêu|kỹ năng|kinh nghiệm|học vấn|chứng chỉ|dự án|giải thưởng|"
+    r"hoạt động|sở thích|skills?|experience|education|projects?|summary|objective|contact|references?)\b",
+    re.IGNORECASE,
+)
+
+
+def _call_json_llm_sync(system_prompt: str, user_prompt: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Gọi LLM đồng bộ (Gemini / OpenAI-compatible / Ollama) yêu cầu trả về JSON.
+    Trả về `(parsed_json, provider_label)` hoặc `(None, None)` nếu đang dùng mock/offline/lỗi.
+    """
+    settings = get_settings()
+    provider = (settings.LLM_PROVIDER or "mock").strip().lower()
+    if provider == "mock":
+        return None, None
+
+    if provider == "gemini":
+        api_key = (settings.GOOGLE_API_KEY or "").strip()
+        if not api_key or api_key.startswith("your_"):
+            return None, None
+        raw_models = [
+            (settings.LLM_MODEL_NAME or "").strip() or "gemini-flash-latest",
+            "gemini-flash-latest",
+            "gemini-2.5-flash",
+        ]
+        candidate_models = list(dict.fromkeys(m for m in raw_models if m))
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                for model_name in candidate_models:
+                    resp = client.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
+                        headers={"x-goog-api-key": api_key},
+                        json={
+                            "system_instruction": {"parts": [{"text": system_prompt}]},
+                            "contents": [{"parts": [{"text": user_prompt}]}],
+                            "generationConfig": {
+                                "temperature": 0.35,
+                                "responseMimeType": "application/json",
+                            },
+                        },
+                    )
+                    if resp.status_code == 404:
+                        logger.debug("Gemini CV question model %s trả 404, thử model khác.", model_name)
+                        continue
+                    if resp.status_code != 200:
+                        logger.warning("Gemini CV question model %s trả HTTP %s.", model_name, resp.status_code)
+                        return None, None
+                    cands = resp.json().get("candidates") or []
+                    if not cands:
+                        return None, None
+                    parts = cands[0].get("content", {}).get("parts") or []
+                    raw_content = "".join(str(p.get("text") or "") for p in parts).strip()
+                    json_match = re.search(r"\{[\s\S]*\}", raw_content)
+                    if not json_match:
+                        return None, None
+                    return json.loads(json_match.group(0)), f"llm:gemini/{model_name}"
+            return None, None
+        except Exception as exc:
+            logger.debug("Gemini CV question fallback sang cá nhân hóa offline: %s", exc)
+            return None, None
+
+    if provider in {"openai", "ollama"}:
+        if provider == "openai":
+            api_key = (settings.OPENAI_API_KEY or "").strip()
+            if not api_key or api_key.startswith("your_"):
+                return None, None
+            base_url = (settings.OPENAI_BASE_URL or "https://api.openai.com/v1").rstrip("/")
+        else:
+            api_key = "ollama"
+            base_url = (settings.OLLAMA_BASE_URL or "http://localhost:11434/v1").rstrip("/")
+
+        model_name = (settings.LLM_MODEL_NAME or "").strip() or "gpt-4o-mini"
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    f"{base_url}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model_name,
+                        "temperature": 0.35,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    },
+                )
+                if resp.status_code != 200:
+                    logger.warning("LLM CV question (%s) trả HTTP %s.", provider, resp.status_code)
+                    return None, None
+                raw_content = resp.json()["choices"][0]["message"]["content"].strip()
+                json_match = re.search(r"\{[\s\S]*\}", raw_content)
+                if not json_match:
+                    return None, None
+                return json.loads(json_match.group(0)), f"llm:{provider}/{model_name}"
+        except Exception as exc:
+            logger.debug("LLM CV question (%s) fallback sang cá nhân hóa offline: %s", provider, exc)
+            return None, None
+
+    return None, None
+
+
 class CVSummarizer:
     """
     Bộ tổng hợp thông tin và sinh báo cáo trực quan cho HR:
     - Điểm mạnh nổi bật (kèm bằng chứng)
     - Điểm còn thiếu hoặc chưa rõ ràng
     - Bản tóm tắt nhận định tổng quan (Executive Summary)
-    - Danh sách câu hỏi phỏng vấn gợi ý (Interview Questions)
+    - Danh sách câu hỏi phỏng vấn gợi ý cá nhân hóa theo từng hồ sơ CV
     """
 
     @classmethod
@@ -626,12 +752,35 @@ class CVSummarizer:
         evaluations: List[CriterionEvaluation],
     ) -> Tuple[str, List[str], List[str], List[str]]:
         """
-        Sinh ra:
+        Sinh ra (giữ tương thích ngược 4 phần tử):
         - executive_summary (str)
         - key_strengths (List[str])
         - missing_or_unclear_points (List[str])
         - interview_questions (List[str])
         """
+        exec_summary, key_strengths, missing_points, interview_questions, _ = (
+            cls.generate_summary_with_source(
+                profile=profile,
+                criteria=criteria,
+                overall_score=overall_score,
+                match_rating=match_rating,
+                is_passed=is_passed,
+                evaluations=evaluations,
+            )
+        )
+        return exec_summary, key_strengths, missing_points, interview_questions
+
+    @classmethod
+    def generate_summary_with_source(
+        cls,
+        profile: StructuredCandidateProfile,
+        criteria: JobCriteria,
+        overall_score: float,
+        match_rating: MatchRating,
+        is_passed: bool,
+        evaluations: List[CriterionEvaluation],
+    ) -> Tuple[str, List[str], List[str], List[str], str]:
+        """Sinh báo cáo đầy đủ kèm nguồn sinh câu hỏi (`llm:...` hoặc `personalized_fallback`)."""
         # 1. Danh sách điểm mạnh
         key_strengths = []
         for ev in evaluations:
@@ -650,8 +799,13 @@ class CVSummarizer:
         if not profile.total_experience_years_estimated:
             missing_points.append("Thời gian kinh nghiệm làm việc chưa được phân kỳ rõ ràng theo từng giai đoạn.")
 
-        # 3. Gợi ý câu hỏi phỏng vấn
-        interview_questions = cls._generate_interview_questions(profile, criteria, evaluations)
+        # 3. Gợi ý câu hỏi phỏng vấn cá nhân hóa theo từng hồ sơ
+        interview_questions, questions_source = cls._generate_interview_questions_with_source(
+            profile=profile,
+            criteria=criteria,
+            evaluations=evaluations,
+            match_rating=match_rating,
+        )
 
         # 4. Bản tóm tắt cho HR (Executive Summary)
         exec_summary = cls._generate_executive_summary(
@@ -665,7 +819,7 @@ class CVSummarizer:
             missing_points=missing_points,
         )
 
-        return exec_summary, key_strengths, missing_points, interview_questions
+        return exec_summary, key_strengths, missing_points, interview_questions, questions_source
 
     @classmethod
     def _generate_interview_questions(
@@ -674,35 +828,366 @@ class CVSummarizer:
         criteria: JobCriteria,
         evaluations: List[CriterionEvaluation],
     ) -> List[str]:
-        """Tạo câu hỏi phỏng vấn có tính chọn lọc và đào sâu vào bằng chứng thực tế."""
-        questions: List[str] = []
-        c_name = profile.candidate_info.full_name or "Ứng viên"
+        """Tương thích ngược: trả về danh sách câu hỏi phỏng vấn cá nhân hóa."""
+        questions, _ = cls._generate_interview_questions_with_source(
+            profile=profile,
+            criteria=criteria,
+            evaluations=evaluations,
+            match_rating=MatchRating.BORDERLINE,
+        )
+        return questions
 
-        # a. Câu hỏi kiểm chứng các điểm còn thiếu / chưa rõ
-        for ev in evaluations:
-            if not ev.matched:
-                questions.append(
-                    f"Trong hồ sơ bạn chưa đề cập nhiều về '{ev.criterion_name}'. "
-                    f"Bạn đã từng có trải nghiệm thực chiến hoặc học tập về phần này chưa? Hãy chia sẻ ví dụ cụ thể."
-                )
-            if len(questions) >= 2:
-                break
+    @classmethod
+    def _generate_interview_questions_with_source(
+        cls,
+        profile: StructuredCandidateProfile,
+        criteria: JobCriteria,
+        evaluations: List[CriterionEvaluation],
+        match_rating: MatchRating,
+    ) -> Tuple[List[str], str]:
+        """Ưu tiên sinh câu hỏi bằng LLM bám sát đúng CV; fallback sang bộ sinh cá nhân hóa theo bằng chứng."""
+        llm_questions, llm_source = cls._generate_llm_interview_questions(
+            profile=profile,
+            criteria=criteria,
+            evaluations=evaluations,
+            match_rating=match_rating,
+        )
+        if llm_questions and llm_source:
+            return llm_questions, llm_source
 
-        # b. Câu hỏi đào sâu vào kỹ năng thế mạnh
-        matched_crits = [ev for ev in evaluations if ev.matched]
-        for ev in matched_crits[:2]:
-            questions.append(
-                f"Bạn có nêu kinh nghiệm về '{ev.criterion_name}'. "
-                f"Hãy chia sẻ về thử thách kỹ thuật lớn nhất bạn từng giải quyết khi làm việc với công nghệ này."
-            )
-
-        # c. Câu hỏi về văn hóa và phương pháp làm việc cho vị trí
-        questions.append(
-            f"Đối với vị trí {criteria.job_title}, bạn thường tiếp cận và tìm hiểu một hệ thống/quy trình mới "
-            f"trong 30 ngày đầu tiên như thế nào?"
+        return (
+            cls._generate_personalized_fallback_questions(
+                profile=profile,
+                criteria=criteria,
+                evaluations=evaluations,
+            ),
+            "personalized_fallback",
         )
 
-        return questions
+    @classmethod
+    def _generate_llm_interview_questions(
+        cls,
+        profile: StructuredCandidateProfile,
+        criteria: JobCriteria,
+        evaluations: List[CriterionEvaluation],
+        match_rating: MatchRating,
+    ) -> Tuple[Optional[List[str]], Optional[str]]:
+        """Gọi LLM tạo 5-6 câu hỏi phỏng vấn riêng biệt cho từng hồ sơ CV."""
+        c_name = profile.candidate_info.full_name or "Ứng viên"
+        work_items = [
+            {
+                "company": w.company,
+                "role": w.role,
+                "duration_years": w.duration_years,
+                "description": (w.description or "")[:300],
+                "technologies": w.technologies[:10],
+            }
+            for w in profile.work_experience[:5]
+        ]
+        edu_items = [
+            {
+                "institution": e.institution,
+                "degree": e.degree,
+                "major": e.major,
+                "graduation_year": e.graduation_year,
+            }
+            for e in profile.education[:2]
+        ]
+        eval_summary = [
+            {
+                "criterion": ev.criterion_name,
+                "type": ev.criterion_type.value,
+                "matched": ev.matched,
+                "evidence": ev.evidence[:200],
+            }
+            for ev in evaluations
+        ]
+
+        context_payload = {
+            "job_title": criteria.job_title,
+            "required_skills": criteria.required_skills,
+            "preferred_skills": criteria.preferred_skills,
+            "candidate_name": c_name,
+            "estimated_experience_years": profile.total_experience_years_estimated,
+            "match_rating": match_rating.value,
+            "skills_extracted": profile.skills[:20],
+            "work_experience": work_items,
+            "education": edu_items,
+            "certifications": profile.certifications[:8],
+            "criteria_evaluations": eval_summary,
+            "cv_excerpt": (profile.raw_text or "")[:3500],
+        }
+
+        system_prompt = (
+            "Bạn là chuyên gia tuyển dụng kỹ thuật & HR interviewer giàu kinh nghiệm. "
+            "Hãy tạo bộ câu hỏi phỏng vấn bằng tiếng Việt ĐƯỢC CÁ NHÂN HÓA RIÊNG cho duy nhất hồ sơ CV này.\n"
+            "Chỉ trả về JSON hợp lệ theo định dạng: {\"questions\": [\"câu 1\", \"câu 2\", ...]}\n"
+            "YÊU CẦU BẮT BUỘC:\n"
+            "1. Sinh từ 5 đến 6 câu hỏi rõ ràng, tự nhiên, hỏi thẳng vào vấn đề.\n"
+            "2. Ít nhất 2-3 câu hỏi PHẢI nhắc trực tiếp đến dự án cụ thể, tên công ty, vai trò, công nghệ hoặc con số/thành tựu CÓ THẬT trong CV của ứng viên này.\n"
+            "3. Sinh 1-2 câu hỏi kiểm chứng điểm còn thiếu hoặc khoảng cách giữa nền tảng hiện tại của ứng viên với yêu cầu vị trí (kết nối từ kỹ năng/kinh nghiệm thực tế có trong CV sang tiêu chí còn thiếu).\n"
+            "4. Sinh 1 câu tình huống thực chiến phù hợp đúng cấp độ kinh nghiệm thực tế của ứng viên (Senior hỏi sâu kiến trúc/trade-off/scaling; Junior/Fresher hỏi nền tảng/debug/học hỏi).\n"
+            "5. TUYỆT ĐỐI KHÔNG dùng câu khuôn mẫu chung chung kiểu 'hãy chia sẻ thử thách lớn nhất' hay '30 ngày đầu tiên bạn làm gì'.\n"
+            "6. CHỐNG ẢO GIÁC: Tuyệt đối không tự bịa dự án, tên công ty hay con số không có trong CV."
+        )
+        user_prompt = (
+            "Dữ liệu hồ sơ ứng viên và đối chiếu JD (JSON):\n"
+            f"```json\n{json.dumps(context_payload, ensure_ascii=False, indent=2)}\n```"
+        )
+
+        data, source = _call_json_llm_sync(system_prompt=system_prompt, user_prompt=user_prompt)
+        if not data or not isinstance(data.get("questions"), list):
+            return None, None
+
+        cleaned: List[str] = []
+        seen: set[str] = set()
+        for raw_q in data["questions"]:
+            q = " ".join(str(raw_q or "").split()).strip()
+            if len(q) < 20:
+                continue
+            key = q.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(q)
+            if len(cleaned) >= 6:
+                break
+
+        if len(cleaned) < 3:
+            return None, None
+        return cleaned, source
+
+    @classmethod
+    def _clean_snippet(cls, raw: str, max_len: int = 125) -> str:
+        """Làm sạch bullet và rút gọn đoạn trích dẫn CV để lồng vào câu hỏi tự nhiên."""
+        s = re.sub(r"^[\-\•\*]+\s*", "", (raw or "").strip())
+        s = " ".join(s.split()).rstrip(".;,")
+        if len(s) > max_len:
+            s = s[:max_len].rsplit(" ", 1)[0].rstrip(".,;:") + "…"
+        return s
+
+    @classmethod
+    def _extract_cv_highlights(cls, profile: StructuredCandidateProfile) -> Dict[str, Any]:
+        """
+        Trích xuất dự án/thành tựu gắn đúng với tên công ty liền trước trong CV (chống gán nhầm),
+        cùng thông tin học vấn gần nhất.
+        """
+        _PLACEHOLDER_COMPANIES = {"doanh nghiệp / dự án", "doanh nghiep / du an", "unknown", "không rõ", "n/a"}
+        _SKIP_SECTIONS = {
+            "mục tiêu", "mục tiêu nghề nghiệp", "tóm tắt", "tóm tắt nghề nghiệp",
+            "summary", "objective", "professional summary", "profile", "about me",
+        }
+        paired_achievements: List[Tuple[Optional[str], str]] = []
+        companies: List[str] = []
+        seen_ach: set[str] = set()
+        seen_comp: set[str] = set()
+
+        for w in profile.work_experience:
+            comp_clean: Optional[str] = None
+            if w.company:
+                cand_c = cls._clean_snippet(w.company, max_len=70)
+                if cand_c and cand_c.lower() not in _PLACEHOLDER_COMPANIES:
+                    comp_clean = cand_c
+                    if cand_c.lower() not in seen_comp:
+                        seen_comp.add(cand_c.lower())
+                        companies.append(cand_c)
+            if w.description and len(w.description.splitlines()) == 1:
+                desc_clean = cls._clean_snippet(w.description, max_len=130)
+                if (
+                    len(desc_clean) >= 24
+                    and not _COMPANY_LINE_RE.search(desc_clean[:35])
+                    and desc_clean.lower() not in seen_ach
+                ):
+                    seen_ach.add(desc_clean.lower())
+                    paired_achievements.append((comp_clean, desc_clean))
+
+        lines = [ln.strip() for ln in (profile.raw_text or "").splitlines() if ln.strip()]
+        current_company: Optional[str] = None
+        in_skip_section = False
+
+        for ln in lines:
+            header_key = re.sub(r"[:\-\s]+$", "", ln).strip().lower()
+            if len(ln) <= 40 and ln.upper() == ln and not ln.startswith(("-", "•", "*")):
+                in_skip_section = header_key in _SKIP_SECTIONS
+                continue
+            if header_key in _SKIP_SECTIONS:
+                in_skip_section = True
+                continue
+            if in_skip_section:
+                continue
+
+            if _GENERIC_CONTACT_OR_HEADER_RE.match(ln):
+                continue
+            if "@" in ln or "http://" in ln or "https://" in ln:
+                continue
+
+            # Thu thập dòng tên công ty / tổ chức cụ thể làm ngữ cảnh cho các bullet ngay sau nó
+            if (
+                len(ln) <= 85
+                and _COMPANY_LINE_RE.search(ln)
+                and not ln.startswith(("-", "•", "*"))
+                and "vị trí" not in ln.lower()
+            ):
+                comp_val = re.sub(r"\s*\([^)]*\)\s*", "", ln).strip(" -–:|")
+                comp_val = cls._clean_snippet(comp_val, max_len=65)
+                if comp_val and comp_val.lower() not in _PLACEHOLDER_COMPANIES:
+                    current_company = comp_val
+                    if comp_val.lower() not in seen_comp:
+                        seen_comp.add(comp_val.lower())
+                        companies.append(comp_val)
+                continue
+
+            # Thu thập dòng mô tả dự án / thành tựu / con số cụ thể (ưu tiên bullet hoặc có chỉ số)
+            cleaned_ln = cls._clean_snippet(ln, max_len=130)
+            if len(cleaned_ln) < 28 or len(cleaned_ln) > 135:
+                continue
+            lowered = cleaned_ln.lower()
+            if lowered in seen_ach or "muốn phát triển sự nghiệp" in lowered:
+                continue
+            is_bullet = ln.startswith(("-", "•", "*"))
+            has_action = any(kw in lowered for kw in _ACTION_LINE_KEYWORDS)
+            has_metric = bool(_METRIC_HINT_RE.search(cleaned_ln))
+            if (is_bullet and (has_action or has_metric)) or has_metric:
+                seen_ach.add(lowered)
+                paired_achievements.append((current_company, cleaned_ln))
+
+        # Ưu tiên đưa dòng có con số/chỉ số lên đầu để câu hỏi sâu sắc hơn
+        paired_achievements.sort(
+            key=lambda item: (0 if _METRIC_HINT_RE.search(item[1]) else 1, -len(item[1]))
+        )
+
+        edu_label: Optional[str] = None
+        if profile.education:
+            edu0 = profile.education[0]
+            parts = [p for p in [edu0.degree, edu0.major, edu0.institution] if p and p.strip()]
+            if parts:
+                edu_label = " — ".join(parts[:2]) if len(parts) >= 2 else parts[0]
+                if edu0.institution and edu0.institution not in edu_label:
+                    edu_label = f"{edu_label} ({edu0.institution})"
+
+        return {
+            "paired_achievements": paired_achievements[:4],
+            "companies": companies[:3],
+            "edu_label": edu_label,
+        }
+
+    @classmethod
+    def _generate_personalized_fallback_questions(
+        cls,
+        profile: StructuredCandidateProfile,
+        criteria: JobCriteria,
+        evaluations: List[CriterionEvaluation],
+    ) -> List[str]:
+        """
+        Bộ sinh câu hỏi cá nhân hóa từ bằng chứng thực tế trong CV (khi LLM không bật hoặc offline).
+        Tránh hoàn toàn các câu khuôn mẫu lặp lại giữa các ứng viên.
+        """
+        questions: List[str] = []
+        seen_norms: set[str] = set()
+
+        def _add(q: str) -> None:
+            clean = " ".join(q.split()).strip()
+            norm = clean.lower()
+            if clean and norm not in seen_norms:
+                seen_norms.add(norm)
+                questions.append(clean)
+
+        highlights = cls._extract_cv_highlights(profile)
+        paired_achievements: List[Tuple[Optional[str], str]] = highlights["paired_achievements"]
+        companies: List[str] = highlights["companies"]
+        edu_label: Optional[str] = highlights["edu_label"]
+        exp_years = profile.total_experience_years_estimated
+        current_skills = [s for s in profile.skills if 2 <= len(s) <= 22][:4]
+        skills_str = ", ".join(current_skills[:3])
+
+        # 1. Câu hỏi xoáy trực tiếp vào thành tựu/dự án cụ thể gắn đúng công ty có thật trong CV (tối đa 2 câu)
+        if paired_achievements:
+            comp0, ach0 = paired_achievements[0]
+            comp_prefix = f"Tại {comp0}, " if comp0 else "Trong CV, "
+            if _METRIC_HINT_RE.search(ach0):
+                _add(
+                    f"{comp_prefix}bạn có ghi nhận: «{ach0}». Bạn hãy trình bày cụ thể cách bạn đo đạc ban đầu, "
+                    f"giải pháp kỹ thuật cốt lõi và cách xác minh kết quả đạt được?"
+                )
+            else:
+                _add(
+                    f"{comp_prefix}bạn đã nêu phần việc: «{ach0}». Bạn trực tiếp chịu trách nhiệm những quyết định "
+                    f"kỹ thuật nào trong hạng mục này và nếu làm lại hôm nay bạn sẽ cải thiện điểm gì?"
+                )
+        if len(paired_achievements) >= 2:
+            comp1, ach1 = paired_achievements[1]
+            comp_prefix1 = (
+                f"Ở giai đoạn làm việc tại {comp1}, "
+                if comp1
+                else "Ở một hạng mục khác trong hồ sơ, "
+            )
+            _add(
+                f"{comp_prefix1}bạn có đề cập «{ach1}». Kiến trúc hoặc quy trình bạn áp dụng ở đây "
+                f"đã gặp giới hạn nào khi mở rộng hoặc bảo trì?"
+            )
+
+        # 2. Câu hỏi đào sâu tiêu chí đã khớp kèm ngữ cảnh bằng chứng trong CV
+        matched_crits = [
+            ev for ev in evaluations
+            if ev.matched and ev.criterion_type != CriterionType.EXPERIENCE
+        ]
+        if matched_crits:
+            ev0 = matched_crits[0]
+            ev_snip = cls._clean_snippet(ev0.evidence, max_len=95)
+            already_quoted = any(ev_snip.lower()[:28] in q.lower() for q in questions if len(ev_snip) >= 28)
+            if ev_snip and not already_quoted and ev_snip != "Không tìm thấy thông tin trong CV":
+                _add(
+                    f"Dựa trên phần bạn ghi về '{ev0.criterion_name}' («{ev_snip}»), nếu áp dụng vào bài toán "
+                    f"vị trí {criteria.job_title}, bạn sẽ chọn cách triển khai và kiểm thử nào để đảm bảo độ ổn định?"
+                )
+            else:
+                _add(
+                    f"Với nền tảng '{ev0.criterion_name}' đã thể hiện trong CV, hãy phân tích một quyết định đánh đổi "
+                    f"(trade-off) thực tế bạn từng đưa ra khi dùng công nghệ này."
+                )
+
+        # 3. Câu hỏi kiểm chứng tiêu chí còn thiếu, nối từ nền tảng hiện tại của chính ứng viên
+        missing_crits = [
+            ev for ev in evaluations
+            if not ev.matched and ev.criterion_type != CriterionType.EXPERIENCE
+        ]
+        for m_idx, ev in enumerate(missing_crits[:2]):
+            if m_idx == 0 and skills_str and ev.criterion_name.lower() not in skills_str.lower():
+                _add(
+                    f"Hồ sơ hiện thể hiện thế mạnh ở {skills_str} nhưng chưa thấy '{ev.criterion_name}'. "
+                    f"Bạn đã từng xử lý bài toán tương đương chưa, và sẽ chuyển tiếp từ {current_skills[0]} sang '{ev.criterion_name}' như thế nào?"
+                )
+            elif m_idx == 1:
+                _add(
+                    f"Với vị trí {criteria.job_title}, công việc cũng đòi hỏi '{ev.criterion_name}' — "
+                    f"bạn đánh giá mức độ sẵn sàng hiện tại của mình với yêu cầu này ra sao và có kinh nghiệm thực tế nào chưa ghi trong CV không?"
+                )
+            else:
+                _add(
+                    f"Trong CV chưa có thông tin về '{ev.criterion_name}' cho vị trí {criteria.job_title}. "
+                    f"Bạn đã từng tự học hoặc tiếp cận ở môi trường thực tế nào chưa?"
+                )
+
+        # 4. Câu hỏi theo đúng cấp độ kinh nghiệm / nền tảng học vấn riêng của từng ứng viên
+        if len(questions) < 5:
+            if exp_years is not None and exp_years >= 4.0:
+                comp_ctx = f" (như giai đoạn ở {companies[0]})" if companies else ""
+                _add(
+                    f"Với khoảng {exp_years} năm kinh nghiệm{comp_ctx}, khi hệ thống dùng {skills_str or 'stack chính của bạn'} "
+                    f"phát sinh sự cố nghiêm trọng trên production, bạn ưu tiên khoanh vùng nguyên nhân và truyền đạt cho team ra sao?"
+                )
+            elif edu_label:
+                _add(
+                    f"Từ nền tảng {edu_label} và kinh nghiệm hiện có{f' tại {companies[0]}' if companies else ''}, "
+                    f"hãy kể một lỗi kỹ thuật khó bạn từng tự tìm ra nguyên nhân gốc và cách bạn phòng tránh lặp lại."
+                )
+            elif skills_str:
+                _add(
+                    f"Khi làm việc sâu với {skills_str} cho vị trí {criteria.job_title}, bạn thường dùng tiêu chí nào "
+                    f"để tự đánh giá chất lượng mã nguồn hoặc kết quả công việc trước khi bàn giao?"
+                )
+
+        return questions[:6]
 
     @classmethod
     def _generate_executive_summary(
@@ -795,18 +1280,21 @@ class CVScreeningService:
                 criteria=criteria,
             )
 
-            # 4. Sinh bản tóm tắt, điểm mạnh, điểm thiếu và câu hỏi phỏng vấn
-            exec_summary, strengths, missing, questions = self.summarizer.generate_summary(
-                profile=profile,
-                criteria=criteria,
-                overall_score=overall_score,
-                match_rating=match_rating,
-                is_passed=is_passed,
-                evaluations=evaluations,
+            # 4. Sinh bản tóm tắt, điểm mạnh, điểm thiếu và câu hỏi phỏng vấn cá nhân hóa
+            exec_summary, strengths, missing, questions, questions_source = (
+                self.summarizer.generate_summary_with_source(
+                    profile=profile,
+                    criteria=criteria,
+                    overall_score=overall_score,
+                    match_rating=match_rating,
+                    is_passed=is_passed,
+                    evaluations=evaluations,
+                )
             )
 
             processing_time = round(time.time() - start_time, 3)
             metadata["processing_time_sec"] = processing_time
+            metadata["interview_questions_source"] = questions_source
 
             return CVScreeningResult(
                 candidate_info=profile.candidate_info,

@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import { AuthView } from './components/AuthView';
 import { CandidateJoinPage } from './components/CandidateJoinPage';
 import { ChatView } from './components/ChatView';
 import { CVScreeningView } from './components/CVScreeningView';
 import { InterviewView } from './components/InterviewView';
 import { Sidebar, type SidebarDrawerTab } from './components/Sidebar';
+import { useAuth } from './hooks/useAuth';
 import { useChatStream } from './hooks/useChatStream';
 import { useCVScreening } from './hooks/useCVScreening';
 import { useVectorStore } from './hooks/useVectorStore';
 import { checkApiHealth } from './services/api';
-import type { AppMode, CVScreeningResult, InterviewInviteDraft, RAGConfig } from './types/api';
+import type {
+  AppMode,
+  AuthUser,
+  CVScreeningResult,
+  InterviewInviteDraft,
+  RAGConfig,
+} from './types/api';
 
 function extractJoinRoomId(pathname: string): string | null {
   const match = pathname.match(/^\/join\/([^/?#]+)/);
@@ -16,14 +25,34 @@ function extractJoinRoomId(pathname: string): string | null {
 }
 
 export default function App() {
+  // Luôn giữ link mời phỏng vấn ứng viên công khai, không bắt đăng nhập
   const candidateRoomId = extractJoinRoomId(window.location.pathname);
   if (candidateRoomId) {
     return <CandidateJoinPage roomId={candidateRoomId} />;
   }
-  return <MainWorkspace />;
+  return <AuthenticatedApp />;
 }
 
-function MainWorkspace() {
+function AuthenticatedApp() {
+  const auth = useAuth();
+
+  if (auth.checkingAuth) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFD] flex items-center justify-center gap-2.5 text-sm text-[#5F6368]">
+        <Loader2 className="w-5 h-5 animate-spin text-[#0B57D0]" />
+        <span>Đang kiểm tra phiên đăng nhập...</span>
+      </div>
+    );
+  }
+
+  if (!auth.user) {
+    return <AuthView onLogin={auth.login} onRegister={auth.register} />;
+  }
+
+  return <MainWorkspace user={auth.user} onLogout={() => void auth.logout()} />;
+}
+
+function MainWorkspace({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [appMode, setAppMode] = useState<AppMode>('chat');
   const [activeDrawer, setActiveDrawer] = useState<SidebarDrawerTab>(null);
@@ -47,8 +76,8 @@ function MainWorkspace() {
     void refreshHealth();
   }, [refreshHealth]);
 
-  const chat = useChatStream();
-  const vectorStore = useVectorStore(isOnline);
+  const chat = useChatStream(user.user_id);
+  const vectorStore = useVectorStore(isOnline, user.user_id);
   const cv = useCVScreening(isOnline);
 
   return (
@@ -63,8 +92,14 @@ function MainWorkspace() {
         onRefreshHealth={() => void refreshHealth()}
         activeDrawer={activeDrawer}
         onChangeDrawer={setActiveDrawer}
+        user={user}
+        onLogout={onLogout}
         sessionId={chat.sessionId}
+        sessions={chat.sessions}
+        streamingSessionIds={chat.streamingSessionIds}
         onNewChat={chat.createNewChat}
+        onSelectSession={(id) => void chat.selectSession(id)}
+        onDeleteSession={chat.deleteSessionById}
         onChangeSessionId={chat.changeSessionId}
         onClearSession={chat.clearCurrentSession}
         ragConfig={ragConfig}
@@ -84,8 +119,10 @@ function MainWorkspace() {
       <main className="flex-1 min-w-0">
         {appMode === 'chat' ? (
           <ChatView
+            user={user}
             sessionId={chat.sessionId}
             messages={chat.messages}
+            loadingHistory={chat.loadingHistory}
             isStreaming={chat.isStreaming}
             ragConfig={ragConfig}
             vectorStats={vectorStore.stats}

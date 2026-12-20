@@ -351,3 +351,102 @@ def test_invalid_criteria_validation():
 
     with pytest.raises(InvalidCriteriaError):
         service.screen_cv(SAMPLE_CV_SENIOR_PYTHON, empty_criteria)
+
+
+def test_interview_questions_are_tailored_per_candidate_fallback(monkeypatch):
+    """Ngay cả ở chế độ mock/offline, 2 ứng viên cùng 1 JD vẫn nhận bộ câu hỏi bám sát CV riêng."""
+    import core.config as cfg_mod
+
+    monkeypatch.setattr(cfg_mod.get_settings(), "LLM_PROVIDER", "mock")
+
+    sample_cv_second_python = """
+    LÊ MINH KHÔI
+    Email: khoi.le@example.com | SĐT: 0901112233
+    KỸ NĂNG
+    Python, FastAPI, Kafka, PostgreSQL, Docker
+    KINH NGHIỆM LÀM VIỆC
+    Công ty Thương mại điện tử NovaMart (2022 - 2025)
+    Vị trí: Backend Developer
+    - Xây dựng dịch vụ xử lý thanh toán realtime với Kafka và FastAPI phục vụ 120.000 đơn/ngày.
+    - Tối ưu hóa truy vấn báo cáo PostgreSQL giảm thời gian xuất hóa đơn từ 12 giây xuống 1,5 giây.
+    HỌC VẤN
+    Đại học Công nghệ Thông tin TP.HCM (2018 - 2022)
+    """
+
+    criteria = JobCriteria(
+        job_title="Senior Backend & AI Engineer",
+        min_total_experience_years=3.0,
+        required_skills=["Python", "FastAPI", "PostgreSQL"],
+        preferred_skills=["Kubernetes"],
+    )
+    service = get_cv_screening_service()
+
+    res_an = service.screen_cv(SAMPLE_CV_SENIOR_PYTHON, criteria)
+    res_khoi = service.screen_cv(sample_cv_second_python, criteria)
+    res_bich = service.screen_cv(SAMPLE_CV_JUNIOR_FRONTEND, criteria)
+
+    assert res_an.metadata["interview_questions_source"] == "personalized_fallback"
+    assert res_khoi.metadata["interview_questions_source"] == "personalized_fallback"
+    assert res_bich.metadata["interview_questions_source"] == "personalized_fallback"
+
+    # Không dùng câu hỏi khuôn mẫu cũ
+    all_qs = res_an.interview_questions + res_khoi.interview_questions + res_bich.interview_questions
+    assert not any("30 ngày đầu tiên như thế nào" in q for q in all_qs)
+
+    # Hai CV Python khác nhau phải có câu hỏi khác hẳn nhau
+    assert set(res_an.interview_questions) != set(res_khoi.interview_questions)
+    assert set(res_an.interview_questions) != set(res_bich.interview_questions)
+
+    joined_an = " ".join(res_an.interview_questions)
+    joined_khoi = " ".join(res_khoi.interview_questions)
+    joined_bich = " ".join(res_bich.interview_questions)
+
+    assert any(k in joined_an for k in ("800ms", "Redis", "500,000", "AI Tech", "RAG"))
+    assert any(k in joined_khoi for k in ("NovaMart", "Kafka", "120.000", "12 giây"))
+    assert any(k in joined_bich for k in ("Startup XYZ", "React", "TailwindCSS", "Dashboard", "Khoa học Tự nhiên"))
+
+
+def test_interview_questions_use_llm_when_configured(monkeypatch):
+    """Khi cấu hình LLM (Gemini), hệ thống dùng bộ câu hỏi cá nhân hóa từ LLM."""
+    import json
+    from unittest.mock import MagicMock
+    import core.config as cfg_mod
+    import services.cv_screener as cv_mod
+
+    settings = cfg_mod.get_settings()
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "GOOGLE_API_KEY", "test-fake-key-12345")
+    monkeypatch.setattr(settings, "LLM_MODEL_NAME", "gemini-flash-latest")
+
+    mock_questions = [
+        "Ở AI Tech khi giảm độ trễ API từ 800ms xuống 250ms bằng Redis Caching, bạn xử lý cache invalidation ra sao?",
+        "Với hệ thống RAG dùng ChromaDB và LangChain bạn xây dựng, làm sao bạn đánh giá độ chính xác truy xuất?",
+        "Tại công ty ABC phục vụ 500.000 người dùng/tháng với Django và PostgreSQL, bạn đã tối ưu index nào?",
+        "Hồ sơ hiện chưa nêu Kubernetes trong khi JD có ưu tiên: bạn đã triển khai container Docker quy mô nhiều node thế nào?",
+        "Nếu chuyển dịch vụ FastAPI từ 1 server Docker sang cụm chịu tải cao, bạn chọn chiến lược scaling nào?",
+    ]
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "candidates": [
+            {"content": {"parts": [{"text": json.dumps({"questions": mock_questions}, ensure_ascii=False)}]}}
+        ]
+    }
+
+    mock_client_instance = MagicMock()
+    mock_client_instance.__enter__.return_value = mock_client_instance
+    mock_client_instance.__exit__.return_value = False
+    mock_client_instance.post.return_value = mock_resp
+
+    monkeypatch.setattr(cv_mod.httpx, "Client", lambda *args, **kwargs: mock_client_instance)
+
+    criteria = JobCriteria(
+        job_title="Senior Backend & AI Engineer",
+        required_skills=["Python", "FastAPI"],
+        preferred_skills=["Kubernetes"],
+    )
+    res = get_cv_screening_service().screen_cv(SAMPLE_CV_SENIOR_PYTHON, criteria)
+
+    assert res.interview_questions == mock_questions
+    assert res.metadata["interview_questions_source"] == "llm:gemini/gemini-flash-latest"

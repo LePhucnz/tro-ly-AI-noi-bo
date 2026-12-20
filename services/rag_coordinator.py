@@ -9,9 +9,11 @@ services/rag_coordinator.py
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from typing import Any, AsyncIterator, Dict, Optional
+from services.auth_service import scope_session_key
 from services.memory import MemoryManager, get_memory_manager
 from services.output_parser import RAGOutputParser, SourceCitation
 from services.rag_core_interface import (
@@ -39,6 +41,14 @@ class RAGCoordinator:
         self.rag_core = rag_core or get_rag_core()
         self.analytics_service = analytics_service or get_revenue_analytics_service()
 
+    def _supports_user_id_param(self) -> bool:
+        """Kiểm tra RAG Core hiện tại có nhận tham số `user_id` trong `retrieve_documents` không."""
+        try:
+            sig = inspect.signature(self.rag_core.retrieve_documents)
+            return "user_id" in sig.parameters
+        except (TypeError, ValueError):
+            return False
+
     async def stream_chat(
         self,
         session_id: str,
@@ -47,6 +57,7 @@ class RAGCoordinator:
         k: int = 4,
         threshold: float = 0.5,
         dataset_id: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Async generator sinh ra các sự kiện SSE có định dạng:
@@ -57,21 +68,22 @@ class RAGCoordinator:
         - data: {"type": "error", "message": "..."}
         """
         try:
-            # 1. Ghi nhận tin nhắn người dùng vào Memory
-            prior_history = self.memory.get_history(session_id)
-            self.memory.add_user_message(session_id=session_id, content=query)
-            history = self.memory.get_history(session_id)
+            # 1. Ghi nhận tin nhắn người dùng vào Memory (tách biệt theo user_id)
+            prior_history = self.memory.get_history(session_id, owner_id=user_id)
+            self.memory.add_user_message(session_id=session_id, content=query, owner_id=user_id)
+            history = self.memory.get_history(session_id, owner_id=user_id)
+            scoped_ds_session = scope_session_key(session_id, user_id)
 
             # 1b. Intent Router: kiểm tra xem có định tuyến sang Phân tích Doanh thu hay không
             routed_dataset = self.analytics_service.should_route_to_analytics(
-                session_id=session_id,
+                session_id=scoped_ds_session,
                 query=query,
                 dataset_id=dataset_id,
                 history=prior_history,
             )
             if routed_dataset is not None:
                 payload, citations = self.analytics_service.analyze_query(
-                    session_id=session_id,
+                    session_id=scoped_ds_session,
                     query=query,
                     dataset_id=routed_dataset.profile.dataset_id,
                 )
@@ -114,6 +126,7 @@ class RAGCoordinator:
                     content=complete_answer,
                     citations=citation_dicts,
                     analytics=analytics_dict,
+                    owner_id=user_id,
                 )
 
                 yield {
@@ -130,12 +143,21 @@ class RAGCoordinator:
                 return
 
             # 2. Truy vấn tài liệu tham khảo theo chiến lược được chọn (Luồng RAG mặc định)
-            citations: list[SourceCitation] = await self.rag_core.retrieve_documents(
-                query=query,
-                strategy=strategy,
-                k=k,
-                threshold=threshold,
-            )
+            if user_id and self._supports_user_id_param():
+                citations = await self.rag_core.retrieve_documents(
+                    query=query,
+                    strategy=strategy,
+                    k=k,
+                    threshold=threshold,
+                    user_id=user_id,
+                )
+            else:
+                citations = await self.rag_core.retrieve_documents(
+                    query=query,
+                    strategy=strategy,
+                    k=k,
+                    threshold=threshold,
+                )
 
             # 3. Stream toàn bộ từng token của câu trả lời trước
             full_answer_parts: list[str] = []
@@ -166,6 +188,7 @@ class RAGCoordinator:
                 session_id=session_id,
                 content=complete_answer,
                 citations=citation_dicts,
+                owner_id=user_id,
             )
 
             # 6. Phát sự kiện hoàn tất (Done Event)
@@ -202,21 +225,23 @@ class RAGCoordinator:
         k: int = 4,
         threshold: float = 0.5,
         dataset_id: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Phương thức lấy phản hồi dạng non-streaming (dành cho sync client)."""
-        prior_history = self.memory.get_history(session_id)
-        self.memory.add_user_message(session_id=session_id, content=query)
-        history = self.memory.get_history(session_id)
+        prior_history = self.memory.get_history(session_id, owner_id=user_id)
+        self.memory.add_user_message(session_id=session_id, content=query, owner_id=user_id)
+        history = self.memory.get_history(session_id, owner_id=user_id)
+        scoped_ds_session = scope_session_key(session_id, user_id)
 
         routed_dataset = self.analytics_service.should_route_to_analytics(
-            session_id=session_id,
+            session_id=scoped_ds_session,
             query=query,
             dataset_id=dataset_id,
             history=prior_history,
         )
         if routed_dataset is not None:
             payload, citations = self.analytics_service.analyze_query(
-                session_id=session_id,
+                session_id=scoped_ds_session,
                 query=query,
                 dataset_id=routed_dataset.profile.dataset_id,
             )
@@ -231,6 +256,7 @@ class RAGCoordinator:
                 content=complete_answer,
                 citations=citation_dicts,
                 analytics=analytics_dict,
+                owner_id=user_id,
             )
             return {
                 "session_id": session_id,
@@ -240,12 +266,21 @@ class RAGCoordinator:
                 "analytics": analytics_dict,
             }
 
-        citations = await self.rag_core.retrieve_documents(
-            query=query,
-            strategy=strategy,
-            k=k,
-            threshold=threshold,
-        )
+        if user_id and self._supports_user_id_param():
+            citations = await self.rag_core.retrieve_documents(
+                query=query,
+                strategy=strategy,
+                k=k,
+                threshold=threshold,
+                user_id=user_id,
+            )
+        else:
+            citations = await self.rag_core.retrieve_documents(
+                query=query,
+                strategy=strategy,
+                k=k,
+                threshold=threshold,
+            )
 
         full_answer_parts = []
         async for token in self.rag_core.stream_answer(query=query, history=history, citations=citations):
@@ -258,6 +293,7 @@ class RAGCoordinator:
             session_id=session_id,
             content=complete_answer,
             citations=citation_dicts,
+            owner_id=user_id,
         )
 
         return {

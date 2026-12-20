@@ -18,7 +18,14 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { ChatMessage, Citation, DatasetProfile, RAGConfig, VectorStats } from '../types/api';
+import type {
+  AuthUser,
+  ChatMessage,
+  Citation,
+  DatasetProfile,
+  RAGConfig,
+  VectorStats,
+} from '../types/api';
 import { RevenueChartPanel } from './RevenueChartPanel';
 
 const SUGGESTION_CARDS = [
@@ -108,9 +115,20 @@ function CitationsBlock({ citations }: { citations: Citation[] }) {
   );
 }
 
+function getUserInitials(user?: AuthUser | null): string {
+  const source = (user?.full_name || user?.username || 'AI').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 interface ChatViewProps {
+  user?: AuthUser | null;
   sessionId?: string;
   messages: ChatMessage[];
+  loadingHistory?: boolean;
   isStreaming: boolean;
   ragConfig: RAGConfig;
   vectorStats: VectorStats | null;
@@ -126,8 +144,10 @@ interface ChatViewProps {
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  user,
   sessionId,
   messages,
+  loadingHistory = false,
   isStreaming,
   ragConfig,
   vectorStats,
@@ -177,13 +197,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
+          {user && (
+            <span className="hidden sm:inline text-xs text-[#5F6368]">
+              {user.full_name}
+              {user.department ? ` • ${user.department}` : ''}
+            </span>
+          )}
           <button
             type="button"
             onClick={onOpenSettingsDrawer}
-            title="Cài đặt Model AI & RAG"
-            className="w-9 h-9 rounded-full bg-gradient-to-br from-[#4285F4] to-[#9B72CB] text-white flex items-center justify-center text-sm font-semibold shadow-sm hover:opacity-90 transition-opacity"
+            title={user ? `${user.full_name} (@${user.username}) — Cài đặt Model AI & RAG` : 'Cài đặt Model AI & RAG'}
+            className="w-9 h-9 rounded-full bg-gradient-to-br from-[#4285F4] to-[#9B72CB] text-white flex items-center justify-center text-xs font-semibold shadow-sm hover:opacity-90 transition-opacity"
           >
-            AI
+            {getUserInitials(user)}
           </button>
         </div>
       </header>
@@ -219,7 +245,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* Main Scrollable Content */}
       <div className="flex-1 overflow-y-auto px-5">
         <div className="max-w-[830px] mx-auto w-full">
-          {messages.length === 0 ? (
+          {loadingHistory ? (
+            <div className="py-16 flex items-center justify-center gap-2 text-sm text-[#5F6368]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Đang tải lịch sử cuộc trò chuyện...</span>
+            </div>
+          ) : messages.length === 0 ? (
             <div className="pt-10 pb-8 flex flex-col gap-10">
               {/* Hero Greeting */}
               <div className="space-y-1">
@@ -322,6 +353,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               narrative={msg.content}
                               sessionId={sessionId}
                               isStreaming={isLastAssistant && isStreaming}
+                              department={user?.department || undefined}
+                              preparedBy={user?.full_name || undefined}
                             />
                           )}
 

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import math
+import re
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
@@ -117,6 +119,7 @@ class ChromaVectorStoreManager:
         persist_directory: Optional[str] = None,
         collection_name: Optional[str] = None,
         embedding_function: Optional[Any] = None,
+        shared_client: Optional[Any] = None,
     ) -> None:
         settings = get_settings()
         self.persist_directory = str(
@@ -128,10 +131,20 @@ class ChromaVectorStoreManager:
         # Tạo thư mục lưu trữ nếu chưa có
         Path(self.persist_directory).mkdir(parents=True, exist_ok=True)
 
-        self._client: Any = None
+        self._client: Any = shared_client
         self._collection: Any = None
         self._in_memory_docs: Dict[str, Document] = {}  # Fallback buffer nếu chromadb chưa cài
-        self._init_chroma()
+        if self._client is not None:
+            try:
+                self._collection = self._client.get_or_create_collection(
+                    name=self.collection_name,
+                    metadata={"hnsw:space": "cosine"},
+                )
+            except Exception as e:
+                logger.exception("Không thể tạo/mở collection '%s': %s", self.collection_name, e)
+                raise VectorStoreConnectionError(self.persist_directory, str(e))
+        else:
+            self._init_chroma()
 
     def _init_chroma(self) -> None:
         """Khởi tạo ChromaDB Persistent Client."""
@@ -402,14 +415,58 @@ class ChromaVectorStoreManager:
 
 
 # ============================================================================
-# Global Singleton Vector Store Manager
+# Global Singleton & Per-User Collection Manager
 # ============================================================================
 _default_vstore_manager: Optional[ChromaVectorStoreManager] = None
+_user_vstore_managers: Dict[str, ChromaVectorStoreManager] = {}
+_vstore_lock = threading.RLock()
 
 
-def get_vector_store_manager() -> ChromaVectorStoreManager:
-    """Trả về Singleton instance của ChromaVectorStoreManager cho toàn bộ ứng dụng."""
+def get_user_collection_name(user_id: Optional[str]) -> str:
+    """Sinh tên ChromaDB collection hợp lệ tách biệt theo từng `user_id`."""
+    if not user_id or not user_id.strip():
+        return get_settings().CHROMA_COLLECTION_NAME
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "", user_id.strip())
+    if not safe:
+        return get_settings().CHROMA_COLLECTION_NAME
+    # ChromaDB yêu cầu độ dài 3..63 ký tự, bắt đầu & kết thúc bằng chữ/số
+    safe = safe.strip("_-")[:48]
+    if not safe:
+        return get_settings().CHROMA_COLLECTION_NAME
+    return f"kb_user_{safe}"
+
+
+def get_vector_store_manager(user_id: Optional[str] = None) -> ChromaVectorStoreManager:
+    """
+    Trả về ChromaVectorStoreManager:
+    - Nếu `user_id=None`: trả singleton mặc định (collection chung/tương thích ngược).
+    - Nếu có `user_id`: trả manager có collection riêng `kb_user_<user_id>`, dùng chung
+      PersistentClient và embedding_function đã nạp để không tốn thêm RAM.
+    """
     global _default_vstore_manager
-    if _default_vstore_manager is None:
-        _default_vstore_manager = ChromaVectorStoreManager()
-    return _default_vstore_manager
+    with _vstore_lock:
+        if _default_vstore_manager is None:
+            _default_vstore_manager = ChromaVectorStoreManager()
+
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return _default_vstore_manager
+
+        if clean_uid not in _user_vstore_managers:
+            col_name = get_user_collection_name(clean_uid)
+            _user_vstore_managers[clean_uid] = ChromaVectorStoreManager(
+                persist_directory=_default_vstore_manager.persist_directory,
+                collection_name=col_name,
+                embedding_function=_default_vstore_manager.embedding_function,
+                shared_client=_default_vstore_manager._client,
+            )
+        return _user_vstore_managers[clean_uid]
+
+
+def clear_user_vector_store_cache(user_id: Optional[str] = None) -> None:
+    """Xóa cache manager người dùng (hữu ích khi reset hoặc chạy kiểm thử)."""
+    with _vstore_lock:
+        if user_id:
+            _user_vstore_managers.pop(user_id.strip(), None)
+        else:
+            _user_vstore_managers.clear()

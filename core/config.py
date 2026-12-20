@@ -189,6 +189,24 @@ class Settings(_SETTINGS_BASE):
         description="Domain công khai của hệ thống khi tạo link mời ứng viên (VD: https://hr.company.com)",
     )
 
+    # --- Cấu hình Xác thực Người dùng & Lưu trữ Bền vững ---
+    APP_USERS_DB_PATH: str = Field(
+        default="./data/app_users.db",
+        description="Đường dẫn SQLite lưu tài khoản người dùng và lịch sử chat",
+    )
+    AUTH_SECRET_KEY: Optional[str] = Field(
+        default=None,
+        description="Khóa bí mật ký JWT HS256 (tự sinh và lưu bền vững tại ./data/.auth_secret nếu để trống)",
+    )
+    AUTH_TOKEN_EXPIRE_HOURS: int = Field(
+        default=168,
+        description="Thời hạn JWT Access Token tính bằng giờ (mặc định 7 ngày)",
+    )
+    AUTH_REQUIRED: bool = Field(
+        default=False,
+        description="Bật True để bắt buộc Bearer token cho mọi API chat/documents/analytics kể cả gọi trực tiếp",
+    )
+
     # Cấu hình Pydantic v2
     if SettingsConfigDict is not None:
         model_config = SettingsConfigDict(

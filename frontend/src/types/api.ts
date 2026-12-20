@@ -80,6 +80,12 @@ export interface ChartSpec {
   data: Record<string, string | number>[];
 }
 
+export interface SummaryTableColumn {
+  key: string;
+  label: string;
+  fmt?: string;
+}
+
 export interface AnalyticsPayload {
   dataset_id: string;
   file_name: string;
@@ -93,7 +99,9 @@ export interface AnalyticsPayload {
   primary_metric_label?: string;
   evaluated_formula_cells?: number;
   summary_table_title?: string | null;
+  summary_table_columns?: SummaryTableColumn[];
   summary_table?: Record<string, string | number>[];
+  data_notes?: string[];
 }
 
 export interface ChatMessage {

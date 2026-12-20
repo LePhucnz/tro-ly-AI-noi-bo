@@ -22,7 +22,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 | FastAPI API Layer (server.py / main.py / api/)                                                                        |
 |                                                                                                                       |
 |  [POST /api/v1/chat/stream]     [POST /api/v1/analytics/upload]     [POST /api/v1/cv/screen] (Batch)                 |
-|  [POST /api/v1/chat]            [POST /api/v1/analytics/analyze]    [POST /api/v1/cv/screen-text]                    |
+|  [POST /api/v1/chat]            [POST /api/v1/analytics/analyze | /export/xlsx] [POST /api/v1/cv/screen-text]         |
 |  [GET /api/v1/sessions]         [GET/DEL /api/v1/analytics/datasets/{session_id}] [GET /api/v1/cv/sample-criteria]    |
 |  [GET/POST /api/v1/llm/config]  [POST /api/v1/documents/upload | GET /stats | GET/DEL /chunks | POST /reset]         |
 |               |                                |                                   |                                  |
@@ -46,10 +46,11 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 |        |   RevenueAnalyticsSvc|   | +-----------+-----------+ |   |                         |                         |
 |        |   - ExcelFormulaEval |   |             |             |   |                         v                         |
 |        |   - DatasetStore     |   |             v             |   | +-----------------------------------------------+ |
-|        v                      |   | +-----------------------+ |   | | CVScorer (Anti-Hallucination Guard)           | |
-| +---------------------------+ |   | | Splitter & Ingestion  | |   | | - Đối chiếu JobCriteria, tính điểm trọng số   | |
-| | CleanRAGCore & Retriever  | |   | | - Nạp vào ChromaDB    | |   | | - Bắt buộc bằng chứng trích xuất từ CV        | |
-| | (Hybrid BM25 + Vector)    |<----+ +-----------------------+ |   | +-----------------------+-----------------------+ |
+|        |   - ExcelReportExport|   | +-----------------------+ |   | | CVScorer (Anti-Hallucination Guard)           | |
+|        v                      |   | | Splitter & Ingestion  | |   | | - Đối chiếu JobCriteria, tính điểm trọng số   | |
+| +---------------------------+ |   | | - Nạp vào ChromaDB    | |   | | - Bắt buộc bằng chứng trích xuất từ CV        | |
+| | CleanRAGCore & Retriever  | |   | +-----------------------+ |   | +-----------------------+-----------------------+ |
+| | (Hybrid BM25 + Vector)    |<----+                           |   |                         |                         |
 | +-------------+-------------+ |                               |   |                         |                         |
 |               |               |                               |   |                         v                         |
 |               v               |                               |   | +-----------------------------------------------+ |
@@ -67,7 +68,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 ```text
 ├── core/                                # Cấu hình tập trung & Schemas dữ liệu chuẩn
 │   ├── __init__.py
-│   ├── analytics_schemas.py             # Schemas: DatasetProfile, KPIMetric, ChartSpec, AnalyticsPayload
+│   ├── analytics_schemas.py             # Schemas: DatasetProfile, KPIMetric, ChartSpec, AnalyticsPayload, AnalyticsExportRequest
 │   ├── config.py                        # Pydantic Settings đọc biến môi trường từ .env
 │   ├── cv_schemas.py                    # Schemas: JobCriteria, Profile, CriterionEvaluation, CVScreeningResult
 │   └── exceptions.py                    # Phân cấp Domain Exceptions: RAG, Analytics & CV Screening
@@ -90,7 +91,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │
 ├── api/                                 # Tầng giao tiếp HTTP & Server-Sent Events (FastAPI)
 │   ├── __init__.py
-│   ├── analytics_routes.py              # Router Phân tích Dữ liệu: /analytics/upload, /datasets, /analyze
+│   ├── analytics_routes.py              # Router Phân tích Dữ liệu: /analytics/upload, /datasets, /analyze, /export/xlsx
 │   ├── routes.py                        # Router Hỏi - Đáp: /chat, /chat/stream, /sessions
 │   ├── ingest_routes.py                 # Router Quản lý Tài liệu: /documents/upload, /stats, /reset
 │   ├── cv_routes.py                     # Router Sàng lọc CV: /cv/screen (Batch), /cv/screen-text, /cv/sample-criteria
@@ -100,6 +101,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── __init__.py
 │   ├── cv_screener.py                   # CV Screening Core: CVExtractor, CVScorer, CVSummarizer, CVScreeningService
 │   ├── excel_formula_evaluator.py       # Đọc metadata Excel gộp ô & đánh giá công thức không có cache (=SUM, =SUMIF, =ROUND)
+│   ├── excel_report_exporter.py         # Xuất báo cáo chuẩn .xlsx (KPI, bảng tổng hợp, biểu đồ Excel gốc & dữ liệu gốc làm sạch)
 │   ├── memory.py                        # MemoryManager: Quản lý lịch sử hội thoại, Sliding Window
 │   ├── output_parser.py                 # Bóc tách câu trả lời, Source Citations & SSE event analytics
 │   ├── rag_coordinator.py               # Bộ điều phối chính: Intent Router (RAG vs Analytics), Memory & SSE
@@ -107,7 +109,9 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── revenue_analytics.py             # Engine Phân tích Dữ liệu Doanh thu / Bảng lương & Sinh KPI/Biểu đồ
 │   └── revenue_dataset_store.py         # Lưu trữ an toàn DataFrame/DatasetProfile theo từng session_id
 │
-├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (73 test cases)
+├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (89 test cases)
+│   ├── test_excel_export.py             # Kiểm thử xuất báo cáo chuẩn .xlsx (4 sheet, biểu đồ, chống formula injection & API)
+│   ├── test_interview.py                # Kiểm thử phân hệ Phỏng vấn AI trực tiếp, LiveKit token & chấm điểm live
 │   ├── test_revenue_analytics.py        # Kiểm thử Parser số/ngày, công thức Excel, bảng lương gộp, Ecommerce 5Q & Analytics API
 │   ├── test_rag_advanced.py             # Kiểm thử Structural Chunking, Retrieval Chương/Điều/Khoản, Token Budget & SSE
 │   ├── test_cv_api.py                   # Kiểm thử các API Endpoints Sàng lọc CV (Batch ranking, upload, validation)
@@ -123,7 +127,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   │   ├── components/
 │   │   │   ├── Sidebar.tsx              # Thanh điều hướng Gemini-style + Slide-over Cài đặt/Tri thức/Phiên
 │   │   │   ├── ChatView.tsx             # Màn hình Hỏi - Đáp Tri thức Nội bộ & Đính kèm tệp Excel/CSV
-│   │   │   ├── RevenueChartPanel.tsx    # Hiển thị KPI Cards, Biểu đồ Recharts (Bar/Line/Pie), Bảng chi tiết & Ghi chú
+│   │   │   ├── RevenueChartPanel.tsx    # Hiển thị KPI Cards, Biểu đồ Recharts (Bar/Line/Pie), Ghi chú & nút xuất Excel (.xlsx)
 │   │   │   └── CVScreeningView.tsx      # Dashboard Sàng lọc CV (Batch Drag&Drop, Text, Ranking, Tóm tắt HR)
 │   │   ├── hooks/
 │   │   │   ├── useChatStream.ts         # Quản lý phiên hội thoại, dataset_id & SSE Streaming
@@ -171,6 +175,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 - **Chuẩn hóa số Việt Nam/Quốc tế & Bảo toàn đơn vị gốc**: Phân biệt dấu phân cách hàng nghìn (`.`) và dấu thập phân trong chuỗi số tiếng Việt/quốc tế; giữ nguyên đơn vị thực tế của tệp (chỉ hiển thị `VNĐ` khi dữ liệu hoặc tiêu đề cột có ngữ cảnh tiền tệ).
 - **Intent Router phân tách Quy chế vs Phân tích Số liệu**: Khi đang gắn `dataset_id` trong phiên chat, `RAGCoordinator` tự động nhận diện câu hỏi về Quy chế/Điều khoản để đưa về `CleanRAGCore`, còn câu hỏi phân tích số liệu/biểu đồ được điều phối về `RevenueAnalyticsService`.
 - **Tổng hợp KPI, Xếp hạng & Biểu đồ Recharts tương tác**: Hỗ trợ xếp hạng Top N toàn kỳ, gom nhóm Top + `"Khác"`, lọc điều kiện `= 0`, so sánh trực tiếp cặp đối tượng/nhân sự, đính chính rõ các cột không có trong tệp (`data_notes`), và render **KPI Cards + Biểu đồ Cột / Đường / Tròn đa chuỗi (`Recharts`) + Bảng chi tiết** ngay trong tin nhắn trả lời qua sự kiện SSE `analytics`.
+- **Xuất Báo cáo chuẩn Excel (`.xlsx`)**: Hỗ trợ tải trực tiếp tệp báo cáo `.xlsx` ngay trên giao diện phân tích (hoặc qua `POST /api/v1/analytics/export/xlsx`), tiêu đề mặc định `"BÁO CÁO PHÂN TÍCH DỮ LIỆU NỘI BỘ"`, gồm tối đa 4 sheet: `Tong_Quan_KPI`, `Bang_Tong_Hop` (có công thức `=SUM(...)` hợp lý), `Du_Lieu_Bieu_Do` (nhúng biểu đồ Excel gốc Cột/Đường/Tròn) và `Du_Lieu_Goc_Lam_Sach` (nếu dataset còn trong phiên), có chống Excel Formula Injection và bảo toàn đơn vị gốc.
 
 ### 3. Phân hệ Sàng lọc CV Tuyển dụng (CV Screening Core)
 - **Đọc đa định dạng**: Đọc sạch sẽ `.pdf`, `.docx`, `.txt`, `.md` qua `DocumentLoaderFactory`.
@@ -278,7 +283,7 @@ APP_DOMAIN=hr.company.com INTERVIEW_PUBLIC_BASE_URL=https://hr.company.com \
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (78 Test Cases)
+### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (89 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v
@@ -378,6 +383,17 @@ curl -X POST "http://localhost:8000/api/v1/analytics/analyze" \
     "session_id": "user-session-01",
     "dataset_id": "<dataset_id>",
     "query": "Tổng kết doanh thu theo từng tháng và top sản phẩm cao nhất"
+  }'
+
+# 4. Xuất báo cáo phân tích số liệu ra tệp chuẩn .xlsx
+curl -X POST "http://localhost:8000/api/v1/analytics/export/xlsx" \
+  -H "Content-Type: application/json" \
+  -o "bao_cao_phan_tich.xlsx" \
+  -d '{
+    "session_id": "user-session-01",
+    "dataset_id": "<dataset_id>",
+    "include_raw_data": true,
+    "analytics": { ... }
   }'
 ```
 

@@ -48,6 +48,8 @@ rag_upload_*/
 .~lock.*#
 
 # Frontend (ReactJS + TypeScript + Vite)
+.vercel
+frontend/.vercel
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/

@@ -18,6 +18,7 @@ from api.ingest_routes import router as ingest_router
 from api.cv_routes import router as cv_router
 from api.analytics_routes import router as analytics_router
 from api.interview_routes import router as interview_router
+from core.config import get_settings
 from core.exceptions import setup_exception_handlers
 from rag.engine import CleanRAGCore
 from services.rag_core_interface import register_rag_core
@@ -60,7 +61,7 @@ app = FastAPI(
 # Cấu hình CORS để giao tiếp thông suốt với Streamlit hoặc Web Frontend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_settings().get_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

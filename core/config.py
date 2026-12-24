@@ -52,6 +52,10 @@ class Settings(_SETTINGS_BASE):
     )
     DEBUG: bool = Field(default=True, description="Chế độ debug")
     LOG_LEVEL: str = Field(default="INFO", description="Mức độ logging")
+    CORS_ORIGINS: str = Field(
+        default="*",
+        description="Danh sách domain được phép gọi API qua CORS (phân tách bằng dấu phẩy, mặc định '*' cho dev)",
+    )
 
     # --- Cấu hình ChromaDB (Persistent Storage) ---
     CHROMA_PERSIST_DIR: str = Field(
@@ -206,6 +210,13 @@ class Settings(_SETTINGS_BASE):
         default=False,
         description="Bật True để bắt buộc Bearer token cho mọi API chat/documents/analytics kể cả gọi trực tiếp",
     )
+
+    def get_cors_origins(self) -> List[str]:
+        raw = (self.CORS_ORIGINS or "").strip()
+        if not raw or raw == "*":
+            return ["*"]
+        origins = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+        return origins or ["*"]
 
     # Cấu hình Pydantic v2
     if SettingsConfigDict is not None:

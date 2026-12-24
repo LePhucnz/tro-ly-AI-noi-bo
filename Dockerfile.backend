@@ -6,7 +6,9 @@ ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    HF_HOME=/cache/huggingface
+    HF_HOME=/cache/huggingface \
+    HF_HUB_OFFLINE=0 \
+    TRANSFORMERS_OFFLINE=0
 
 WORKDIR /app
 
@@ -37,7 +39,7 @@ RUN mkdir -p /app/data/chroma_db /cache/huggingface
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=5 \
-    CMD curl -fsS http://localhost:8000/api/v1/health || exit 1
+    CMD sh -c 'curl -fsS http://localhost:${PORT:-8000}/api/v1/health || exit 1'
 
 # Giu --workers 1 vi MemoryManager va SessionDatasetStore luu trang thai theo RAM tien trinh
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]

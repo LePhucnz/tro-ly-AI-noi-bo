@@ -1,0 +1,29 @@
+# Lightweight requirements for 512 MB RAM cloud hosts (Render Free/Starter)
+# Uses API embeddings (EMBEDDING_PROVIDER=gemini|openai) or local hash embeddings instead of PyTorch/sentence-transformers.
+
+# --- FastAPI Backend & API Layer ---
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
+sse-starlette>=2.0.0
+python-multipart>=0.0.9
+httpx>=0.27.0
+pydantic>=2.6.0
+pydantic-settings>=2.2.0
+
+# --- Core RAG, LangChain & ChromaDB Dependencies ---
+langchain>=0.2.0
+langchain-core>=0.2.0
+langchain-community>=0.2.0
+langchain-text-splitters>=0.2.0
+langchain-chroma>=0.1.0
+chromadb>=0.4.22
+rank-bm25>=0.2.2
+
+# --- Document Loaders, Excel Export & LLM/Speech Clients ---
+pypdf>=4.0.0
+python-docx>=1.1.0
+docx2txt>=0.8
+pandas>=2.2.0
+openpyxl>=3.1.0
+openai>=1.0.0
+edge-tts>=6.1.12

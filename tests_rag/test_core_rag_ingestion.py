@@ -434,3 +434,103 @@ async def test_coordinator_integration_with_clean_rag():
             )
             assert len(result.citations) >= 1
             assert "Chinh_sach_bao_mat.docx" in result.answer
+
+
+def test_embedding_provider_local_and_gemini_api(monkeypatch):
+    """Kiểm thử Embedding Provider nhẹ RAM: local hash, Gemini REST API và OpenAI SDK."""
+    import rag.vector_store as vs
+    from types import SimpleNamespace
+
+    # 1. EMBEDDING_PROVIDER=local trả về DeterministicHashEmbeddings ngay lập tức
+    monkeypatch.setattr(
+        vs,
+        "get_settings",
+        lambda: SimpleNamespace(
+            EMBEDDING_PROVIDER="local",
+            EMBEDDING_MODEL_NAME="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            EMBEDDING_DEVICE="cpu",
+            GOOGLE_API_KEY=None,
+            OPENAI_API_KEY=None,
+            OPENAI_BASE_URL=None,
+        ),
+    )
+    assert isinstance(vs.get_embedding_function(), vs.DeterministicHashEmbeddings)
+
+    # 2. GeminiAPIEmbeddings chuẩn hóa tên model mặc định và gọi REST API đúng format
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, timeout=30.0):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, params=None, json=None):
+            calls.append((url, params, json))
+            if ":embedContent" in url:
+                return FakeResp(200, {"embedding": {"values": [0.1, 0.2, 0.3]}})
+            return FakeResp(
+                200,
+                {
+                    "embeddings": [
+                        {"values": [0.4, 0.5, 0.6]}
+                        for _ in json["requests"]
+                    ]
+                },
+            )
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+
+    gemini_emb = vs.GeminiAPIEmbeddings(
+        api_key="fake-key",
+        model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    )
+    assert gemini_emb.model_name == "gemini-embedding-001"
+    assert gemini_emb.embed_query("hello") == [0.1, 0.2, 0.3]
+    assert gemini_emb("hello") == [0.1, 0.2, 0.3]
+    assert gemini_emb.embed_documents(["a", "b"]) == [[0.4, 0.5, 0.6], [0.4, 0.5, 0.6]]
+    assert gemini_emb(["a", "b"]) == [[0.4, 0.5, 0.6], [0.4, 0.5, 0.6]]
+    assert ":embedContent" in calls[0][0]
+    assert ":batchEmbedContents" in calls[2][0]
+
+    # 3. EMBEDDING_PROVIDER=gemini chọn GeminiAPIEmbeddings
+    monkeypatch.setattr(
+        vs,
+        "get_settings",
+        lambda: SimpleNamespace(
+            EMBEDDING_PROVIDER="gemini",
+            EMBEDDING_MODEL_NAME="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            EMBEDDING_DEVICE="cpu",
+            GOOGLE_API_KEY="fake-gemini-key",
+            OPENAI_API_KEY=None,
+            OPENAI_BASE_URL=None,
+        ),
+    )
+    selected = vs.get_embedding_function()
+    assert isinstance(selected, vs.GeminiAPIEmbeddings)
+    assert selected.model_name == "gemini-embedding-001"
+
+    # 4. OpenAIAPIEmbeddings chuẩn hóa tên model mặc định
+    openai_emb = vs.OpenAIAPIEmbeddings(
+        api_key="fake-openai-key",
+        model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    )
+    assert openai_emb.model_name == "text-embedding-3-small"

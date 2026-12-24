@@ -30,9 +30,9 @@ services:
       - key: TRANSFORMERS_OFFLINE
         value: "0"
       - key: EMBEDDING_PROVIDER
-        value: huggingface
+        value: gemini
       - key: EMBEDDING_MODEL_NAME
-        value: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+        value: gemini-embedding-001
       - key: EMBEDDING_DEVICE
         value: cpu
       - key: LLM_PROVIDER

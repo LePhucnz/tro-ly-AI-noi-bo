@@ -475,3 +475,186 @@ def test_interview_stt_endpoint_returns_transcript_and_surfaces_errors(isolated_
     assert isinstance(fail_data["error"], str) and len(fail_data["error"]) > 0
     assert "dummy-google-test-key" not in fail_data["error"]
     interview_speech.reset_stt_provider_caches()
+
+
+@pytest.mark.asyncio
+async def test_ai_interviewer_meta_intents_and_no_early_finish(isolated_interview_env):
+    from services.interview_evaluator import get_interview_evaluator
+    from services.interview_store import get_interview_store
+
+    client = TestClient(app)
+    payload = _sample_room_payload(mode="ai_interviewer")
+    room_data = client.post("/api/v1/interview/rooms", json=payload).json()
+    room_id = room_data["room_id"]
+    store = get_interview_store()
+    evaluator = get_interview_evaluator()
+
+    store.append_transcript(room_id, "ai", "AI Phỏng vấn", room_data["question_plan"][0], 0.0)
+    store.append_transcript(room_id, "candidate", "Trần Minh Tuấn", "Bạn có thể đọc lại câu hỏi giúp tôi không?", 5.0)
+    room = store.get_room(room_id)
+    reply1, idx1, done1 = await evaluator.generate_ai_interviewer_reply(room, room.transcripts, room.live_evaluation)
+    assert idx1 == 0
+    assert done1 is False
+    assert "nhắc lại câu hỏi" in reply1.lower()
+
+    store.append_transcript(room_id, "ai", "AI Phỏng vấn", reply1, 7.0)
+    store.append_transcript(room_id, "candidate", "Trần Minh Tuấn", "Bạn có phải bị ngu không?", 12.0)
+    room = store.get_room(room_id)
+    reply2, idx2, done2 = await evaluator.generate_ai_interviewer_reply(room, room.transcripts, room.live_evaluation)
+    assert idx2 == 0
+    assert done2 is False
+    assert "cảm ơn câu trả lời" not in reply2.lower()
+    assert "chuyên nghiệp" in reply2.lower()
+
+
+@pytest.mark.asyncio
+async def test_ai_interviewer_llm_contextual_reply_and_gemini_503_fallback(isolated_interview_env, monkeypatch):
+    import httpx
+    import json
+    from services.interview_evaluator import get_interview_evaluator
+    from services.interview_store import get_interview_store
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_MODEL_NAME", "gemini-2.5-flash")
+    monkeypatch.setenv("GOOGLE_API_KEY", "dummy-google-key")
+    get_settings.cache_clear()
+
+    client = TestClient(app)
+    room_data = client.post("/api/v1/interview/rooms", json=_sample_room_payload("ai_interviewer")).json()
+    room_id = room_data["room_id"]
+    store = get_interview_store()
+    evaluator = get_interview_evaluator()
+    store.append_transcript(room_id, "ai", "AI Phỏng vấn", room_data["question_plan"][0], 0.0)
+    store.append_transcript(room_id, "candidate", "Trần Minh Tuấn", "Mình thích làm app Android bằng Kotlin.", 8.0)
+
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    async def fake_post(self, url, *args, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            return FakeResponse(503, {"error": {"code": 503, "message": "high demand"}})
+        llm_json = {
+            "intent": "off_topic",
+            "action": "redirect",
+            "reply": "Hiện chúng ta đang phỏng vấn vị trí Backend Python. Bạn vui lòng chia sẻ kinh nghiệm Python gần đây nhé.",
+        }
+        return FakeResponse(
+            200,
+            {"candidates": [{"content": {"parts": [{"text": json.dumps(llm_json, ensure_ascii=False)}]}}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    room = store.get_room(room_id)
+    reply, next_idx, finished = await evaluator.generate_ai_interviewer_reply(
+        room, room.transcripts, room.live_evaluation
+    )
+    assert len(calls) == 2
+    assert next_idx == 0
+    assert finished is False
+    assert "Backend Python" in reply
+
+
+@pytest.mark.asyncio
+async def test_tts_retry_gtts_fallback_and_cache(isolated_interview_env, monkeypatch):
+    from services import interview_speech
+
+    interview_speech.reset_tts_cache()
+    monkeypatch.setenv("INTERVIEW_TTS_PROVIDER", "edge")
+    monkeypatch.setenv("INTERVIEW_TTS_VOICE", "vi-VN-HoaiMyNeural")
+    get_settings.cache_clear()
+
+    # 1. Edge TTS lỗi lần 1 (close code 1006), thành công lần 2 + cache hit lần gọi sau
+    edge_calls = []
+
+    async def fake_edge_flaky(clean_text: str, voice: str):
+        edge_calls.append(voice)
+        if len(edge_calls) == 1:
+            raise RuntimeError("close code 1006")
+        return b"ID3" + b"\x00" * 300
+
+    async def fake_sleep(_delay: float):
+        return None
+
+    monkeypatch.setattr(interview_speech, "_try_edge_tts", fake_edge_flaky)
+    monkeypatch.setattr(interview_speech.asyncio, "sleep", fake_sleep)
+
+    audio1, prov1 = await interview_speech.synthesize_speech_mp3("**Xin chào** bạn!")
+    assert prov1 == "edge"
+    assert audio1 is not None and len(audio1) >= 200
+    assert len(edge_calls) == 2
+
+    audio2, prov2 = await interview_speech.synthesize_speech_mp3("**Xin chào** bạn!")
+    assert prov2 == "edge"
+    assert audio2 == audio1
+    assert len(edge_calls) == 2  # cache hit
+
+    # 2. Edge TTS lỗi cả 3 lần -> fallback gTTS sạch
+    interview_speech.reset_tts_cache()
+    fail_voices = []
+
+    async def fake_edge_always_fail(clean_text: str, voice: str):
+        fail_voices.append(voice)
+        raise RuntimeError("close code 1006")
+
+    def fake_gtts_ok(clean_text: str):
+        return b"ID3" + b"\x01" * 260
+
+    monkeypatch.setattr(interview_speech, "_try_edge_tts", fake_edge_always_fail)
+    monkeypatch.setattr(interview_speech, "_synthesize_gtts_sync", fake_gtts_ok)
+
+    audio3, prov3 = await interview_speech.synthesize_speech_mp3("Câu hỏi dự phòng mới")
+    assert prov3 == "gtts"
+    assert audio3 is not None and len(audio3) >= 200
+    assert len(fail_voices) == 3
+    interview_speech.reset_tts_cache()
+
+
+def test_candidate_leave_room_behavior(isolated_interview_env):
+    client = TestClient(app)
+
+    # 1. AI Interviewer: ứng viên rời phòng -> chốt báo cáo cho HR, không lộ báo cáo cho ứng viên
+    ai_room = client.post("/api/v1/interview/rooms", json=_sample_room_payload("ai_interviewer")).json()
+    ai_room_id = ai_room["room_id"]
+    ai_cand_token = ai_room["candidate_token"]
+    ai_hr_token = ai_room["hr_token"]
+
+    with client.websocket_connect(f"/api/v1/interview/ws/{ai_room_id}?token={ai_hr_token}") as hr_ws:
+        _ = hr_ws.receive_json()  # room_state
+        leave_resp = client.post(f"/api/v1/interview/rooms/{ai_room_id}/leave?token={ai_cand_token}")
+        assert leave_resp.status_code == 200
+        body = leave_resp.json()
+        assert body["left"] is True
+        assert body["status"] == "completed"
+        assert "report" not in body
+
+        msg1 = hr_ws.receive_json()
+        msg2 = hr_ws.receive_json()
+        types = {msg1["type"], msg2["type"]}
+        assert types == {"participant_left", "interview_completed"}
+
+    # /end vẫn cấm ứng viên (403)
+    end_forbidden = client.post(f"/api/v1/interview/rooms/{ai_room_id}/end?token={ai_cand_token}")
+    assert end_forbidden.status_code == 403
+
+    # 2. HR Copilot: ứng viên rời phòng -> chỉ báo HR, KHÔNG tự đóng phòng
+    hc_room = client.post("/api/v1/interview/rooms", json=_sample_room_payload("hr_copilot")).json()
+    hc_room_id = hc_room["room_id"]
+    hc_cand_token = hc_room["candidate_token"]
+    hc_hr_token = hc_room["hr_token"]
+
+    with client.websocket_connect(f"/api/v1/interview/ws/{hc_room_id}?token={hc_hr_token}") as hr_ws:
+        _ = hr_ws.receive_json()
+        leave_hc = client.post(f"/api/v1/interview/rooms/{hc_room_id}/leave?token={hc_cand_token}")
+        assert leave_hc.status_code == 200
+        assert leave_hc.json()["status"] == "waiting"
+        alert = hr_ws.receive_json()
+        assert alert["type"] == "participant_left"

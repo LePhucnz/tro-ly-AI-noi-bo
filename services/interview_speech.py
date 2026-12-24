@@ -8,9 +8,12 @@ Tầng chuyển đổi giọng nói cho Phỏng vấn Trực tiếp cùng AI:
 
 from __future__ import annotations
 
+import asyncio
 import base64
+from collections import OrderedDict
 import io
 import logging
+import re
 import time
 from typing import List, Optional, Tuple
 import httpx
@@ -33,11 +36,17 @@ _SILENCE_SENTINELS = {
     "(im lặng)",
     "(silence)",
 }
-_OPENAI_WHISPER_COOLDOWN_SEC = 600.0
+_OPENAI_COOLDOWN_SEC = 600.0
+_TTS_CACHE_MAX_SIZE = 64
+_TTS_MIN_AUDIO_BYTES = 200
+_EDGE_FALLBACK_VOICE = "vi-VN-NamMinhNeural"
+_EDGE_RETRY_BACKOFFS: Tuple[float, ...] = (0.0, 0.4, 0.9)
 
 _cached_gemini_stt_model: Optional[str] = None
 _deprecated_gemini_models: set[str] = set()
 _openai_whisper_disabled_until: float = 0.0
+_openai_tts_disabled_until: float = 0.0
+_tts_audio_cache: "OrderedDict[Tuple[str, str, str], Tuple[bytes, str]]" = OrderedDict()
 
 
 def reset_stt_provider_caches() -> None:
@@ -46,6 +55,53 @@ def reset_stt_provider_caches() -> None:
     _cached_gemini_stt_model = None
     _deprecated_gemini_models.clear()
     _openai_whisper_disabled_until = 0.0
+
+
+def reset_tts_cache() -> None:
+    """Đặt lại cache âm thanh TTS và cooldown OpenAI TTS."""
+    global _openai_tts_disabled_until
+    _openai_tts_disabled_until = 0.0
+    _tts_audio_cache.clear()
+
+
+def _normalize_text_for_tts(text: str, max_len: int = 1800) -> str:
+    """Làm sạch ký tự markdown/thừa và chuẩn hóa ngắt nhịp để TTS đọc mượt mà."""
+    cleaned = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    # Bỏ định dạng markdown phổ biến
+    cleaned = re.sub(r"```[\s\S]*?```", " ", cleaned)
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
+    cleaned = re.sub(r"(?m)^\s*#+\s*", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*[-*•]\s+", "", cleaned)
+    cleaned = cleaned.replace("*", " ").replace("#", " ")
+    # Đổi xuống dòng thành dấu chấm ngắt câu nếu dòng trước chưa có dấu kết câu
+    lines = [ln.strip() for ln in cleaned.split("\n") if ln.strip()]
+    joined_parts: List[str] = []
+    for ln in lines:
+        if ln and ln[-1] not in ".!?;:,":
+            joined_parts.append(ln + ".")
+        else:
+            joined_parts.append(ln)
+    result = re.sub(r"\s+", " ", " ".join(joined_parts)).strip()
+    if len(result) > max_len:
+        result = result[:max_len].rsplit(" ", 1)[0].strip()
+    return result
+
+
+def _cache_get_tts(key: Tuple[str, str, str]) -> Optional[Tuple[bytes, str]]:
+    item = _tts_audio_cache.get(key)
+    if item is not None:
+        _tts_audio_cache.move_to_end(key)
+        return item
+    return None
+
+
+def _cache_put_tts(key: Tuple[str, str, str], value: Tuple[bytes, str]) -> None:
+    _tts_audio_cache[key] = value
+    _tts_audio_cache.move_to_end(key)
+    while len(_tts_audio_cache) > _TTS_CACHE_MAX_SIZE:
+        _tts_audio_cache.popitem(last=False)
 
 
 def _build_gemini_stt_models(settings: Settings) -> List[str]:
@@ -101,13 +157,55 @@ def _mime_to_extension(mime_type: str) -> str:
     return "webm"
 
 
+async def _try_edge_tts(clean_text: str, voice: str) -> Optional[bytes]:
+    """Gọi Edge TTS 1 lần để sinh MP3 bytes."""
+    import edge_tts  # type: ignore
+
+    communicate = edge_tts.Communicate(clean_text, voice=voice)
+    buf = io.BytesIO()
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio" and chunk.get("data"):
+            buf.write(chunk["data"])
+    audio_bytes = buf.getvalue()
+    if audio_bytes and len(audio_bytes) >= _TTS_MIN_AUDIO_BYTES:
+        return audio_bytes
+    return None
+
+
+def _synthesize_gtts_sync(clean_text: str) -> Optional[bytes]:
+    """Chạy gTTS đồng bộ trong worker thread để làm fallback giọng Việt sạch."""
+    from gtts import gTTS  # type: ignore
+
+    tts = gTTS(text=clean_text, lang="vi", slow=False)
+    buf = io.BytesIO()
+    tts.write_to_fp(buf)
+    audio_bytes = buf.getvalue()
+    if audio_bytes and len(audio_bytes) >= _TTS_MIN_AUDIO_BYTES:
+        return audio_bytes
+    return None
+
+
+async def _try_gtts_mp3(clean_text: str) -> Optional[bytes]:
+    """Fallback TTS tiếng Việt sạch qua gTTS khi Edge TTS lỗi tạm thời."""
+    try:
+        return await asyncio.to_thread(_synthesize_gtts_sync, clean_text)
+    except Exception as exc:
+        logger.warning("gTTS fallback không khả dụng: %s", exc)
+        return None
+
+
 async def synthesize_speech_mp3(text: str) -> Tuple[Optional[bytes], str]:
     """
-    Tổng hợp giọng nói MP3 tiếng Việt cho câu hỏi của AI Interviewer.
-    Trả về (audio_bytes, provider_used). Nếu không dùng được TTS server,
-    trả về (None, 'browser') để trình duyệt tự đọc bằng Web Speech API.
+    Tổng hợp giọng nói MP3 tiếng Việt cho câu hỏi của AI Interviewer:
+    - Cache LRU 64 câu gần nhất để phát lại tức thì.
+    - OpenAI TTS (nếu cấu hình explicit, có cooldown 10 phút khi 401/403/429).
+    - Edge TTS có retry tối đa 3 lần (backoff 0.4s -> 0.9s) và giọng dự phòng.
+    - Fallback gTTS giọng tiếng Việt sạch thay vì đẩy về eSpeak rè của Linux.
+    - Cuối cùng mới trả (None, 'browser').
     """
-    clean_text = text.strip()
+    global _openai_tts_disabled_until
+
+    clean_text = _normalize_text_for_tts(text)
     if not clean_text:
         return None, "browser"
 
@@ -116,8 +214,18 @@ async def synthesize_speech_mp3(text: str) -> Tuple[Optional[bytes], str]:
     if provider == "browser":
         return None, "browser"
 
+    primary_voice = (settings.INTERVIEW_TTS_VOICE or "vi-VN-HoaiMyNeural").strip()
+    cache_key = (provider, primary_voice, clean_text)
+    cached = _cache_get_tts(cache_key)
+    if cached is not None:
+        return cached
+
     # 1. Tùy chọn OpenAI TTS nếu người dùng cấu hình explicitly
-    if provider == "openai" and _is_valid_key(settings.OPENAI_API_KEY):
+    if (
+        provider == "openai"
+        and _is_valid_key(settings.OPENAI_API_KEY)
+        and time.monotonic() >= _openai_tts_disabled_until
+    ):
         base_url = (settings.OPENAI_BASE_URL or "https://api.openai.com/v1").rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:
@@ -134,27 +242,43 @@ async def synthesize_speech_mp3(text: str) -> Tuple[Optional[bytes], str]:
                         "response_format": "mp3",
                     },
                 )
-                if resp.status_code == 200 and resp.content:
-                    return resp.content, "openai"
+                if resp.status_code == 200 and resp.content and len(resp.content) >= _TTS_MIN_AUDIO_BYTES:
+                    result = (resp.content, "openai")
+                    _cache_put_tts(cache_key, result)
+                    return result
+                if resp.status_code in {401, 403, 429}:
+                    _openai_tts_disabled_until = time.monotonic() + _OPENAI_COOLDOWN_SEC
                 logger.warning("OpenAI TTS trả mã %s: %s", resp.status_code, resp.text[:200])
         except Exception as exc:
-            logger.warning("OpenAI TTS lỗi, chuyển fallback Edge/Browser: %s", exc)
+            logger.warning("OpenAI TTS lỗi, chuyển fallback Edge/gTTS: %s", exc)
 
-    # 2. Mặc định: Edge TTS (miễn phí, chạy nhẹ trên CPU, giọng tiếng Việt tự nhiên)
-    try:
-        import edge_tts  # type: ignore
+    # 2. Mặc định: Edge TTS có retry + backoff + giọng dự phòng
+    fallback_voice = _EDGE_FALLBACK_VOICE if primary_voice != _EDGE_FALLBACK_VOICE else "vi-VN-HoaiMyNeural"
+    attempt_voices = (primary_voice, primary_voice, fallback_voice)
+    for idx, (voice, delay) in enumerate(zip(attempt_voices, _EDGE_RETRY_BACKOFFS), start=1):
+        if delay > 0:
+            await asyncio.sleep(delay)
+        try:
+            audio_bytes = await _try_edge_tts(clean_text, voice)
+            if audio_bytes:
+                result = (audio_bytes, "edge")
+                _cache_put_tts(cache_key, result)
+                return result
+        except Exception as exc:
+            logger.info(
+                "Edge TTS lần %d/%d (voice=%s) thất bại: %s",
+                idx,
+                len(attempt_voices),
+                voice,
+                exc,
+            )
 
-        voice = settings.INTERVIEW_TTS_VOICE or "vi-VN-HoaiMyNeural"
-        communicate = edge_tts.Communicate(clean_text, voice=voice)
-        buf = io.BytesIO()
-        async for chunk in communicate.stream():
-            if chunk.get("type") == "audio" and chunk.get("data"):
-                buf.write(chunk["data"])
-        audio_bytes = buf.getvalue()
-        if audio_bytes:
-            return audio_bytes, "edge"
-    except Exception as exc:
-        logger.info("Edge TTS không khả dụng (%s), dùng fallback trình duyệt.", exc)
+    # 3. Fallback server sạch bằng gTTS (tránh rơi về giọng eSpeak rè trên Linux)
+    gtts_bytes = await _try_gtts_mp3(clean_text)
+    if gtts_bytes:
+        result = (gtts_bytes, "gtts")
+        _cache_put_tts(cache_key, result)
+        return result
 
     return None, "browser"
 
@@ -222,7 +346,7 @@ async def _try_openai_whisper_stt(
                     return True, text, "openai_whisper", None
                 return False, None, "none", None
             if resp.status_code in {401, 403, 429}:
-                _openai_whisper_disabled_until = time.monotonic() + _OPENAI_WHISPER_COOLDOWN_SEC
+                _openai_whisper_disabled_until = time.monotonic() + _OPENAI_COOLDOWN_SEC
             logger.warning("OpenAI Whisper STT trả mã %s: %s", resp.status_code, resp.text[:200])
             return False, None, "none", f"OpenAI Whisper HTTP {resp.status_code}"
     except Exception as exc:

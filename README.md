@@ -1,9 +1,10 @@
 # 🤖 Trợ lý AI Nội bộ, Phân tích Dữ liệu & Sàng lọc CV Tuyển dụng (Enterprise AI Assistant, Data Analytics & CV Screener)
 
-Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình **Clean Architecture**, tích hợp 3 phân hệ cốt lõi:
+Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình **Clean Architecture**, tích hợp 4 phân hệ cốt lõi:
 1. **Hỏi - Đáp Tri thức Nội bộ (RAG Engine)**: Sử dụng **ChromaDB Persistent Storage**, **Multilingual Embedding (Tiếng Việt)**, **Hybrid Search (BM25 + Dense Vector)**, **Neighbor Chunk Expansion (Mở rộng ngữ cảnh liên hoàn theo Điều luật)**, **Document Ingestion Pipeline** chống nạp trùng lặp (SHA-256), bộ nhớ hội thoại (`session_id`), streaming thời gian thực qua **Server-Sent Events (SSE)** và giao diện chat **ReactJS + TypeScript + Tailwind CSS phong cách Google Gemini**.
 2. **Phân tích Dữ liệu Doanh thu / Bảng lương & Biểu đồ Trực quan (Data Analytics Engine)**: Cho phép tải trực tiếp tệp dữ liệu `.xlsx`, `.xls`, `.csv` vào khung chat theo từng phiên (`session_id`), tự động nhận diện tiêu đề gộp 2 tầng, đánh giá công thức Excel không có cache (`=SUM`, `=SUMIF`, `=ROUND`, tham chiếu liên sheet), tính các chỉ số KPI tổng kết, xếp hạng Top N, lọc điều kiện, đính chính cột thiếu và sinh biểu đồ tương tác (**Cột, Đường, Tròn** bằng Recharts) ngay trong câu trả lời qua sự kiện SSE `analytics`.
 3. **Sàng lọc CV Tuyển dụng Thông minh (CV Screening Core & HR Dashboard)**: Tự động trích xuất hồ sơ ứng viên từ đa định dạng (`.pdf`, `.docx`, `.txt`, `.md`), đối chiếu đa tiêu chí có trọng số, **chống ảo giác tuyệt đối (Anti-Hallucination Guard)** bằng cách chỉ công nhận khi có bằng chứng trích xuất trực tiếp từ CV, hỗ trợ sàng lọc theo lô (**Batch Processing**), tự động xếp hạng ứng viên, sinh bản tóm tắt dành cho HR (**Executive Summary**) và gợi ý câu hỏi phỏng vấn có trọng tâm.
+4. **Phỏng vấn Trực tiếp cùng AI (Live AI Interview)**: Phòng họp kiểu Google Meet (LiveKit/WebSocket) với 2 chế độ **AI chủ trì** hoặc **HR + AI Copilot**; AI hiểu ngữ nghĩa câu trả lời bằng LLM (xử lý lạc đề, yêu cầu đọc lại câu hỏi, lời lẽ thiếu nghiêm túc, hỏi đào sâu), giọng đọc tiếng Việt ổn định (Edge TTS + fallback gTTS), chấm điểm live cho HR và **chống gian lận** (toàn màn hình bắt buộc, cảnh báo chuyển tab 2 lần, phát hiện paste, camera AI MediaPipe).
 
 ---
 
@@ -108,6 +109,10 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── cv_screener.py                   # CV Screening Core: trích xuất, chống ảo giác & câu hỏi phỏng vấn cá nhân hóa theo CV
 │   ├── excel_formula_evaluator.py       # Đọc metadata Excel gộp ô & đánh giá công thức không có cache (=SUM, =SUMIF, =ROUND)
 │   ├── excel_report_exporter.py         # Xuất báo cáo chuẩn .xlsx (KPI, bảng tổng hợp, biểu đồ Excel gốc & dữ liệu gốc làm sạch)
+│   ├── interview_evaluator.py           # AI Phỏng vấn: LLM hiểu ngữ nghĩa (intent/action), chấm điểm live, chống đọc AI & báo cáo HR
+│   ├── interview_speech.py              # TTS (Edge retry -> gTTS fallback, LRU cache) & STT (Deepgram / Whisper / Gemini Audio)
+│   ├── interview_store.py               # SQLite lưu phòng họp, transcript, sự kiện giám sát & báo cáo phỏng vấn
+│   ├── livekit_service.py               # Ký LiveKit AccessToken (JWT HS256) phân quyền HR / Ứng viên
 │   ├── memory.py                        # MemoryManager: Lịch sử hội thoại SQLite bền vững theo (owner_id, session_id)
 │   ├── output_parser.py                 # Bóc tách câu trả lời, Source Citations & SSE event analytics
 │   ├── rag_coordinator.py               # Bộ điều phối chính: Intent Router (RAG vs Analytics), Memory & SSE
@@ -115,11 +120,11 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── revenue_analytics.py             # Engine Phân tích Dữ liệu Doanh thu / Bảng lương & Sinh KPI/Biểu đồ
 │   └── revenue_dataset_store.py         # Lưu trữ an toàn DataFrame/DatasetProfile theo từng session_id
 │
-├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (99 test cases)
+├── tests_rag/                           # Bộ kiểm thử tự động toàn diện (104 test cases)
 │   ├── test_auth_and_isolation.py       # Kiểm thử đăng ký/đăng nhập & cô lập lịch sử chat/Vector DB/Analytics theo user
 │   ├── test_background_chat_stream.py   # Kiểm thử chạy ngầm SSE streaming, song song đa phiên & POST /chat/stop
 │   ├── test_excel_export.py             # Kiểm thử xuất báo cáo chuẩn .xlsx (4 sheet, biểu đồ, chống formula injection & API)
-│   ├── test_interview.py                # Kiểm thử phân hệ Phỏng vấn AI trực tiếp, LiveKit token & chấm điểm live
+│   ├── test_interview.py                # Kiểm thử Phỏng vấn AI: LiveKit token, chấm điểm live, intent LLM, TTS fallback & rời phòng
 │   ├── test_revenue_analytics.py        # Kiểm thử Parser số/ngày, công thức Excel, bảng lương gộp, Ecommerce 5Q & Analytics API
 │   ├── test_rag_advanced.py             # Kiểm thử Structural Chunking, Retrieval Chương/Điều/Khoản, Token Budget & SSE
 │   ├── test_cv_api.py                   # Kiểm thử các API Endpoints Sàng lọc CV (Batch ranking, upload, validation)
@@ -137,12 +142,17 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   │   │   ├── Sidebar.tsx              # Thanh điều hướng Gemini-style + Gần đây (có icon đang trả lời ngầm) & Tài khoản
 │   │   │   ├── ChatView.tsx             # Màn hình Hỏi - Đáp Tri thức Nội bộ & Đính kèm tệp Excel/CSV
 │   │   │   ├── RevenueChartPanel.tsx    # Hiển thị KPI Cards, Biểu đồ Recharts (Bar/Line/Pie), Ghi chú & nút xuất Excel (.xlsx)
-│   │   │   └── CVScreeningView.tsx      # Dashboard Sàng lọc CV (Batch Drag&Drop, Text, Ranking, Tóm tắt HR)
+│   │   │   ├── CVScreeningView.tsx      # Dashboard Sàng lọc CV (Batch Drag&Drop, Text, Ranking, Tóm tắt HR)
+│   │   │   ├── InterviewView.tsx        # Quản lý phòng phỏng vấn AI của HR (tạo phòng, link mời, vào phòng)
+│   │   │   ├── InterviewRoom.tsx        # Phòng họp kiểu Google Meet: transcript, chấm điểm live, fullscreen & cảnh báo chuyển tab
+│   │   │   └── CandidateJoinPage.tsx    # Trang công khai cho Ứng viên /join/{room_id}?token=...
 │   │   ├── hooks/
 │   │   │   ├── useAuth.ts               # Quản lý phiên đăng nhập JWT, auto-check /auth/me & đăng xuất
 │   │   │   ├── useChatStream.ts         # Quản lý đa phiên hội thoại, chạy ngầm SSE, dataset_id & khôi phục lịch sử
 │   │   │   ├── useVectorStore.ts        # Quản lý thống kê, nạp & xóa chunks Vector DB
-│   │   │   └── useCVScreening.ts        # Quản lý tiêu chí mẫu & kết quả sàng lọc CV
+│   │   │   ├── useCVScreening.ts        # Quản lý tiêu chí mẫu & kết quả sàng lọc CV
+│   │   │   ├── useSpeechInterview.ts    # STT (nộp khi bấm nút, không giới hạn im lặng) & phát TTS chống chồng tiếng
+│   │   │   └── useProctoringMonitor.ts  # Chống gian lận: fullscreen, đếm chuyển tab (2 cảnh báo), paste, MediaPipe Face
 │   │   ├── services/
 │   │   │   └── api.ts                   # Lớp HTTP/SSE API Client kết nối FastAPI Backend
 │   │   └── types/
@@ -202,6 +212,17 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
   - Tự động tổng hợp điểm mạnh nổi bật kèm trích dẫn và điểm còn thiếu/chưa rõ.
   - Soạn thảo bản tóm tắt nhận định và khuyến nghị tuyển dụng (**Executive Summary**).
   - Tự động sinh danh sách câu hỏi phỏng vấn **cá nhân hóa riêng cho từng hồ sơ CV** (không lặp khuôn mẫu): ưu tiên gọi LLM (Gemini/OpenAI/Ollama) bám sát dự án, công ty, số liệu thành tựu và khoảng trống kỹ năng thực tế của từng ứng viên; khi offline/mock tự chuyển sang bộ fallback ghép đúng tên công ty với từng thành tựu trong CV.
+
+### 4. Phân hệ Phỏng vấn Trực tiếp cùng AI (Live AI Interview)
+- **2 chế độ phòng họp**: `ai_interviewer` (AI tự hỏi – nghe – đánh giá) và `hr_copilot` (HR hỏi, AI chấm điểm & gợi ý câu hỏi riêng cho HR). Ứng viên vào phòng qua link công khai `/join/{room_id}?token=...` và **không bao giờ** thấy bảng điểm / báo cáo.
+- **AI hiểu ngữ nghĩa câu trả lời (LLM)**: mỗi lượt ứng viên nói được phân loại `answered` / `partial` / `off_topic` / `repeat_or_clarify` / `inappropriate` để AI phản hồi tự nhiên: ghi nhận đúng ý rồi chuyển câu, hỏi đào sâu, kéo về đúng trọng tâm khi lạc đề, nhắc lại câu hỏi khi được yêu cầu, giữ tác phong chuyên nghiệp trước lời lẽ thiếu nghiêm túc. Chỉ tăng chỉ số câu hỏi khi thực sự chuyển câu (không kết thúc sớm). Tự fallback qua nhiều model Gemini khi gặp `404/429/503`, có heuristic dự phòng khi chạy `mock`.
+- **Nộp câu trả lời thủ công**: không giới hạn thời gian im lặng — ứng viên suy nghĩ thoải mái và chỉ gửi khi bấm **"Nộp câu trả lời (Gửi AI)"** (hoặc gõ văn bản).
+- **Giọng đọc tiếng Việt ổn định**: Edge TTS (`vi-VN-HoaiMyNeural`) retry 3 lần + giọng dự phòng → fallback **gTTS** trên server → cache LRU 64 câu; frontend hủy audio cũ tránh phát chồng tiếng, trễ 400ms chống vọng loa và loại bỏ giọng eSpeak rè trên Linux.
+- **Chống gian lận nhiều lớp (chỉ áp dụng cho Ứng viên)**:
+  - Tự động bật **toàn màn hình (F11)** khi vào phòng; thoát ra sẽ bị phủ màn hình yêu cầu bật lại và ghi log cho HR.
+  - **Cảnh báo chuyển tab 2 lần**: lần 1 (vàng), lần 2 (đỏ – cảnh báo cuối), lần 3 tự động kết thúc phiên và gửi nhật ký vi phạm tới HR.
+  - Phát hiện dán văn bản (paste), tắt camera, nhiều khuôn mặt / rời khung hình / nhìn lệch (MediaPipe FaceLandmarker), nghi đọc đáp án AI → tính **Chỉ số Trung thực** trong báo cáo.
+- **Rời phòng đúng chuẩn**: nút "Rời phòng" của ứng viên ngắt camera/micro/WebSocket, gọi `POST /api/v1/interview/rooms/{room_id}/leave`, báo HR và (ở chế độ AI chủ trì) tự chốt báo cáo cho HR.
 
 ---
 
@@ -294,7 +315,7 @@ APP_DOMAIN=hr.company.com INTERVIEW_PUBLIC_BASE_URL=https://hr.company.com \
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (99 Test Cases)
+### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (104 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v
@@ -427,6 +448,22 @@ curl -X POST "http://localhost:8000/api/v1/chat/stop" \
   -d '{"session_id": "user-session-01"}'
 ```
 
+### 10. Phỏng vấn AI: Tạo phòng, TTS & Ứng viên rời phòng (`/api/v1/interview/*`)
+```bash
+# Tạo phòng phỏng vấn AI chủ trì (trả về hr_token, candidate_token & candidate_join_path)
+curl -X POST "http://localhost:8000/api/v1/interview/rooms" \
+  -H "Content-Type: application/json" \
+  -d '{"candidate_name": "Trần Minh Tuấn", "mode": "ai_interviewer", "criteria": {"job_title": "Backend Python", "required_skills": ["Python", "FastAPI"], "passing_score": 70}}'
+
+# Tổng hợp giọng nói tiếng Việt (audio/mpeg; header X-TTS-Provider: edge | gtts | openai)
+curl -X POST "http://localhost:8000/api/v1/interview/tts" \
+  -H "Content-Type: application/json" -o cau_hoi.mp3 \
+  -d '{"text": "Xin chào, bạn hãy giới thiệu ngắn gọn về bản thân."}'
+
+# Ứng viên rời phòng (chế độ ai_interviewer sẽ tự chốt báo cáo cho HR, không trả báo cáo cho ứng viên)
+curl -X POST "http://localhost:8000/api/v1/interview/rooms/<room_id>/leave?token=<candidate_token>"
+```
+
 ---
 
 ## ⚙️ Bảng Biến Môi trường (.env)
@@ -445,8 +482,8 @@ Tất cả các tham số có thể điều chỉnh linh hoạt trong tệp `.en
 | `DEFAULT_TOP_K` | `4` | Số lượng tài liệu trích xuất mặc định (trên UI là 6) |
 | `DEFAULT_SCORE_THRESHOLD` | `0.5` | Ngưỡng điểm tương đồng tối thiểu |
 | `MMR_LAMBDA_MULT` | `0.7` | Hệ số cân bằng giữa Relevance và Diversity của MMR |
-| `LLM_PROVIDER` | `openai` | Nhà cung cấp LLM (`openai`, `gemini`, `ollama`, hoặc `mock`) |
-| `LLM_MODEL_NAME` | `google/gemini-2.5-flash` | Tên mô hình ngôn ngữ lớn sinh câu trả lời |
+| `LLM_PROVIDER` | `mock` | Nhà cung cấp LLM (`openai`, `gemini`, `ollama`, hoặc `mock`). Khuyên dùng `gemini` để AI Phỏng vấn hiểu ngữ nghĩa |
+| `LLM_MODEL_NAME` | `gpt-4o-mini` | Tên mô hình ngôn ngữ lớn (VD: `gemini-2.5-flash`) |
 | `LLM_TEMPERATURE` | `0.0` | Độ sáng tạo (0.0 chống ảo giác tối đa) |
 | `OPENAI_API_KEY` | *(Khóa API)* | API key truy cập LLM |
 | `OPENAI_BASE_URL` | `https://openrouter.ai/api/v1` | Endpoint API tương thích OpenAI |
@@ -457,3 +494,11 @@ Tất cả các tham số có thể điều chỉnh linh hoạt trong tệp `.en
 | `AUTH_SECRET_KEY` | *(Tự sinh nếu để trống)* | Khóa bí mật ký JWT HS256 |
 | `AUTH_TOKEN_EXPIRE_HOURS` | `168` | Thời hạn JWT Access Token (giờ, mặc định 7 ngày) |
 | `AUTH_REQUIRED` | `False` | Bật `True` để bắt buộc Bearer token cho API chat/documents/analytics kể cả khi gọi trực tiếp |
+| `INTERVIEW_DB_PATH` | `./data/interviews.db` | SQLite lưu phòng họp, transcript, sự kiện giám sát & báo cáo phỏng vấn |
+| `HR_API_KEY` | *(Trống)* | Khóa bảo vệ API quản trị phòng của HR (header `X-HR-API-Key`) khi deploy Internet |
+| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | *(Trống)* | Cấu hình LiveKit Cloud/Self-host để truyền video đa điểm (trống = chế độ WebSocket cục bộ) |
+| `INTERVIEW_STT_PROVIDER` | `browser` | Nhận diện giọng nói (`browser` hoặc `deepgram`; server tự fallback Whisper/Gemini Audio) |
+| `DEEPGRAM_API_KEY` | *(Trống)* | API key Deepgram Nova-2 (tùy chọn) |
+| `INTERVIEW_TTS_PROVIDER` | `edge` | Giọng đọc AI: `edge` (retry + fallback gTTS), `openai`, hoặc `browser` |
+| `INTERVIEW_TTS_VOICE` | `vi-VN-HoaiMyNeural` | Giọng Edge TTS chính (dự phòng tự động: `vi-VN-NamMinhNeural`) |
+| `INTERVIEW_PUBLIC_BASE_URL` | *(Trống)* | Domain công khai dùng sinh link mời ứng viên (VD: `https://hr.company.com`) |

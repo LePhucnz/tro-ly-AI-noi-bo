@@ -27,3 +27,4 @@ pandas>=2.2.0
 openpyxl>=3.1.0
 openai>=1.0.0
 edge-tts>=6.1.12
+gTTS>=2.5.0

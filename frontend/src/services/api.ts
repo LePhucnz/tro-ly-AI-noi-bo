@@ -819,12 +819,56 @@ export async function endInterviewRoom(
   }
 }
 
-export async function fetchInterviewTTS(text: string): Promise<Blob | null> {
+export async function submitProctoringEvent(
+  roomId: string,
+  token: string,
+  payload: {
+    event_type: string;
+    severity: 'low' | 'medium' | 'high';
+    title: string;
+    detail: string;
+    duration_sec?: number;
+    timestamp_sec?: number;
+  }
+): Promise<{ ok: boolean }> {
+  try {
+    const resp = await fetch(
+      `${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}/proctoring?token=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    );
+    return { ok: resp.ok };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function leaveInterviewRoom(
+  roomId: string,
+  token: string
+): Promise<{ ok: boolean; data?: { left: boolean; status: string; message: string }; error?: string }> {
+  try {
+    const resp = await fetch(
+      `${API_BASE}/api/v1/interview/rooms/${encodeURIComponent(roomId)}/leave?token=${encodeURIComponent(token)}`,
+      { method: 'POST' }
+    );
+    if (!resp.ok) return { ok: false, error: await parseError(resp) };
+    return { ok: true, data: (await resp.json()) as { left: boolean; status: string; message: string } };
+  } catch (err) {
+    return { ok: false, error: `Lỗi rời phòng phỏng vấn: ${String(err)}` };
+  }
+}
+
+export async function fetchInterviewTTS(text: string, signal?: AbortSignal): Promise<Blob | null> {
   try {
     const resp = await fetch(`${API_BASE}/api/v1/interview/tts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
+      signal,
     });
     if (resp.status === 200) {
       return await resp.blob();

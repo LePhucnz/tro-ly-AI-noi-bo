@@ -571,6 +571,53 @@ async def end_interview_room(
 
 
 @router.post(
+    "/rooms/{room_id}/leave",
+    summary="Rời phòng phỏng vấn (hỗ trợ cả Ứng viên lẫn HR)",
+)
+async def leave_interview_room(
+    room_id: str,
+    token: str = Query(..., description="Mã truy cập phòng họp"),
+) -> Dict[str, Any]:
+    """
+    Cho phép ứng viên rời phòng sạch sẽ:
+    - Gửi thông báo `participant_left` tới HR.
+    - Nếu ở chế độ AI chủ trì (`ai_interviewer`), tự động chốt buổi và sinh báo cáo cho HR
+      nhưng KHÔNG bao giờ trả báo cáo cho ứng viên.
+    """
+    store = get_interview_store()
+    role = store.verify_token_role(room_id, token)
+    room = store.get_room(room_id)
+
+    if role == "candidate":
+        await _hub.broadcast(
+            room_id,
+            {
+                "type": "participant_left",
+                "role": "candidate",
+                "participant_name": room.candidate_name,
+                "message": f"Ứng viên {room.candidate_name} đã rời phòng phỏng vấn.",
+            },
+            roles={"hr"},
+        )
+        if room.mode == InterviewMode.AI_INTERVIEWER and room.status != InterviewStatus.COMPLETED:
+            await _complete_interview(room_id)
+        refreshed = store.get_room(room_id)
+        return {
+            "left": True,
+            "room_id": room_id,
+            "status": refreshed.status.value,
+            "message": "Bạn đã rời phòng phỏng vấn. Cảm ơn bạn đã tham gia!",
+        }
+
+    return {
+        "left": True,
+        "room_id": room_id,
+        "status": room.status.value,
+        "message": "Đã rời màn hình phòng họp.",
+    }
+
+
+@router.post(
     "/tts",
     summary="Tổng hợp giọng nói tiếng Việt (MP3) cho AI Interviewer",
 )

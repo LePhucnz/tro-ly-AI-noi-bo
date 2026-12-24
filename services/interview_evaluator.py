@@ -52,6 +52,40 @@ def _strip_accents(text: str) -> str:
     return re.sub(r"\s+", " ", stripped).strip().lower()
 
 
+def _is_valid_api_key(value: Optional[str]) -> bool:
+    clean = (value or "").strip()
+    return bool(clean and not clean.startswith("your_"))
+
+
+def _classify_candidate_turn_heuristic(text: str) -> Optional[str]:
+    """Phát hiện nhanh meta-intent rõ ràng để fallback an toàn kể cả khi offline/mock."""
+    norm = _strip_accents(text)
+    if not norm:
+        return None
+    repeat_phrases = (
+        "doc lai", "nhac lai", "noi lai cau hoi", "khong nghe ro",
+        "chua nghe ro", "giai thich lai", "chua hieu cau hoi", "hoi lai",
+        "lap lai", "doc cau hoi",
+    )
+    if any(ph in norm for ph in repeat_phrases):
+        return "repeat_or_clarify"
+    inappropriate_phrases = (
+        "bi ngu", "do ngu", "ngu khong", "co ngu", "gian doi",
+        "troll", "mat day", "vo duyen", "xao cho", "chui",
+    )
+    if any(ph in norm for ph in inappropriate_phrases):
+        return "inappropriate"
+    return None
+
+
+def _clean_tts_plain_text(text: str) -> str:
+    """Loại bỏ markdown đơn giản trong câu nói AI để TTS đọc tự nhiên."""
+    clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", (text or ""))
+    clean = re.sub(r"`([^`]+)`", r"\1", clean)
+    clean = re.sub(r"(?m)^\s*[-*•]\s+", "", clean)
+    return " ".join(clean.split()).strip()
+
+
 def _extract_criterion_keywords(criterion: JobCriterion) -> List[str]:
     """Tách các từ khóa cốt lõi từ tên/mô tả tiêu chí (hỗ trợ cả thuật ngữ kỹ thuật lẫn tiếng Việt)."""
     raw_name = _strip_accents(criterion.name)
@@ -195,32 +229,35 @@ class InterviewEvaluatorService:
         if provider == "mock":
             return False
         if provider == "openai":
-            key = (settings.OPENAI_API_KEY or "").strip()
-            return bool(key and not key.startswith("your_"))
+            return _is_valid_api_key(settings.OPENAI_API_KEY) or _is_valid_api_key(settings.GOOGLE_API_KEY)
         if provider == "gemini":
-            key = (settings.GOOGLE_API_KEY or "").strip()
-            return bool(key and not key.startswith("your_"))
+            return _is_valid_api_key(settings.GOOGLE_API_KEY)
         return provider == "ollama"
 
-    async def _call_json_llm(self, system_prompt: str, user_prompt: str) -> Optional[Dict[str, Any]]:
-        """Gọi LLM (OpenAI-compatible, Gemini hoặc Ollama) yêu cầu trả về JSON; trả None nếu lỗi."""
+    async def _call_gemini_json_llm(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Gọi Gemini API với fallback tự động qua nhiều model khi gặp 404/429/5xx/lỗi mạng."""
         settings = get_settings()
-        provider = (settings.LLM_PROVIDER or "mock").strip().lower()
-
-        if provider == "gemini":
-            api_key = (settings.GOOGLE_API_KEY or "").strip()
-            if not api_key or api_key.startswith("your_"):
-                return None
-            raw_models = [
-                (settings.LLM_MODEL_NAME or "").strip() or "gemini-flash-latest",
-                "gemini-flash-latest",
-                "gemini-3.5-flash-lite",
-                "gemini-flash-lite-latest",
-            ]
-            candidate_models = list(dict.fromkeys(m for m in raw_models if m))
-            try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    for model_name in candidate_models:
+        api_key = (settings.GOOGLE_API_KEY or "").strip()
+        if not _is_valid_api_key(api_key):
+            return None
+        configured_model = (settings.LLM_MODEL_NAME or "").strip()
+        raw_models = [
+            configured_model if "gemini" in configured_model.lower() else "",
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+        ]
+        candidate_models = list(dict.fromkeys(m for m in raw_models if m))
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                for model_name in candidate_models:
+                    try:
                         resp = await client.post(
                             f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
                             headers={"x-goog-api-key": api_key},
@@ -228,34 +265,52 @@ class InterviewEvaluatorService:
                                 "system_instruction": {"parts": [{"text": system_prompt}]},
                                 "contents": [{"parts": [{"text": user_prompt}]}],
                                 "generationConfig": {
-                                    "temperature": 0.0,
+                                    "temperature": temperature,
                                     "responseMimeType": "application/json",
                                 },
                             },
                         )
-                        if resp.status_code == 404:
-                            logger.warning("Gemini evaluator model %s trả 404, thử model kế tiếp.", model_name)
-                            continue
-                        if resp.status_code != 200:
-                            logger.warning("Gemini evaluator model %s trả mã %s.", model_name, resp.status_code)
-                            return None
-                        cands = resp.json().get("candidates") or []
-                        if not cands:
-                            return None
-                        parts = cands[0].get("content", {}).get("parts") or []
-                        raw_content = "".join(str(p.get("text") or "") for p in parts).strip()
-                        json_match = re.search(r"\{[\s\S]*\}", raw_content)
-                        return json.loads(json_match.group(0)) if json_match else None
-                return None
-            except Exception as exc:
-                logger.debug("Gemini evaluator fallback sang deterministic: %s", exc)
-                return None
+                    except Exception as exc:
+                        logger.warning("Gemini evaluator (%s) lỗi kết nối (%s), thử model kế tiếp.", model_name, type(exc).__name__)
+                        continue
+                    if resp.status_code in {404, 429, 500, 502, 503, 504}:
+                        logger.warning("Gemini evaluator model %s trả %s, thử model kế tiếp.", model_name, resp.status_code)
+                        continue
+                    if resp.status_code != 200:
+                        logger.warning("Gemini evaluator model %s trả mã %s.", model_name, resp.status_code)
+                        return None
+                    cands = resp.json().get("candidates") or []
+                    if not cands:
+                        return None
+                    parts = cands[0].get("content", {}).get("parts") or []
+                    raw_content = "".join(str(p.get("text") or "") for p in parts).strip()
+                    json_match = re.search(r"\{[\s\S]*\}", raw_content)
+                    return json.loads(json_match.group(0)) if json_match else None
+            return None
+        except Exception as exc:
+            logger.debug("Gemini evaluator fallback sang deterministic: %s", exc)
+            return None
+
+    async def _call_json_llm(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Gọi LLM (OpenAI-compatible, Gemini hoặc Ollama) yêu cầu trả về JSON; tự fallback sang Gemini nếu OpenAI lỗi."""
+        settings = get_settings()
+        provider = (settings.LLM_PROVIDER or "mock").strip().lower()
+
+        if provider == "gemini":
+            return await self._call_gemini_json_llm(system_prompt, user_prompt, temperature=temperature)
 
         if provider not in {"openai", "ollama"}:
             return None
 
         if provider == "openai":
-            api_key = settings.OPENAI_API_KEY or ""
+            api_key = (settings.OPENAI_API_KEY or "").strip()
+            if not _is_valid_api_key(api_key):
+                return await self._call_gemini_json_llm(system_prompt, user_prompt, temperature=temperature)
             base_url = (settings.OPENAI_BASE_URL or "https://api.openai.com/v1").rstrip("/")
         else:
             api_key = "ollama"
@@ -271,7 +326,7 @@ class InterviewEvaluatorService:
                     },
                     json={
                         "model": settings.LLM_MODEL_NAME,
-                        "temperature": 0.0,
+                        "temperature": temperature,
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_prompt},
@@ -279,6 +334,9 @@ class InterviewEvaluatorService:
                     },
                 )
                 if resp.status_code != 200:
+                    if provider == "openai" and resp.status_code in {401, 403, 429} and _is_valid_api_key(settings.GOOGLE_API_KEY):
+                        logger.warning("OpenAI evaluator trả mã %s, fallback sang Gemini.", resp.status_code)
+                        return await self._call_gemini_json_llm(system_prompt, user_prompt, temperature=temperature)
                     return None
                 raw_content = resp.json()["choices"][0]["message"]["content"].strip()
                 json_match = re.search(r"\{[\s\S]*\}", raw_content)
@@ -286,7 +344,9 @@ class InterviewEvaluatorService:
                     return None
                 return json.loads(json_match.group(0))
         except Exception as exc:
-            logger.debug("LLM evaluator fallback sang deterministic: %s", exc)
+            logger.debug("LLM evaluator lỗi kết nối (%s), kiểm tra fallback Gemini.", type(exc).__name__)
+            if provider == "openai" and _is_valid_api_key(settings.GOOGLE_API_KEY):
+                return await self._call_gemini_json_llm(system_prompt, user_prompt, temperature=temperature)
             return None
 
     @staticmethod
@@ -764,6 +824,8 @@ class InterviewEvaluatorService:
     ) -> Tuple[str, int, bool]:
         """
         Sinh câu hỏi / phản hồi tiếp theo khi đang ở chế độ AI Tự Phỏng vấn (ai_interviewer).
+        - Ưu tiên gọi LLM thật để hiểu ngữ nghĩa (lạc đề, đọc lại câu hỏi, thiếu nghiêm túc, đào sâu).
+        - Fallback thông minh khi chạy offline/mock.
         Trả về: (noi_dung_ai_noi, next_question_idx, is_finished).
         """
         plan = room.question_plan or [f"Bạn hãy giới thiệu kinh nghiệm phù hợp với vị trí {room.criteria.job_title}."]
@@ -773,45 +835,119 @@ class InterviewEvaluatorService:
         if not ai_turns and not cand_turns:
             return plan[0], 0, False
 
-        current_idx = max(0, room.current_question_idx)
+        current_idx = min(max(0, room.current_question_idx), len(plan) - 1)
+        current_question = plan[current_idx]
+        next_planned_question = plan[current_idx + 1] if current_idx + 1 < len(plan) else None
         latest_cand = cand_turns[-1] if cand_turns else None
-        word_count = len(latest_cand.text.split()) if latest_cand else 0
+        latest_text = (latest_cand.text if latest_cand else "").strip()
+        word_count = len(latest_text.split())
+        max_total_ai_turns = len(plan) * 2 + 3
 
-        # Nếu phát hiện dấu hiệu đọc kịch bản/AI hoặc câu trả lời quá ngắn (< 10 từ), AI hỏi xoáy thực chiến
-        max_turns_limit = len(plan) + 2
-        if (
-            latest_cand
-            and len(ai_turns) < max_turns_limit
-            and current_idx < len(plan)
+        closing_message = (
+            f"Cảm ơn {room.candidate_name} đã dành thời gian tham gia buổi phỏng vấn vị trí {room.criteria.job_title}. "
+            "AI đã ghi nhận đầy đủ các câu trả lời của bạn để gửi báo cáo đánh giá tới bộ phận Nhân sự. Chúc bạn một ngày tốt lành!"
+        )
+
+        # Kiểm tra giới hạn lượt an toàn tránh lặp vô hạn
+        if len(ai_turns) >= max_total_ai_turns:
+            return closing_message, len(plan) - 1, True
+
+        needs_real_world_probe = (
+            latest_cand is not None
             and any("Xác minh thực chiến" in q for q in live_eval.suggested_followups)
             and not any("xác minh thực chiến" in t.text.lower() for t in ai_turns[-1:])
-        ):
+        )
+
+        # 1. Gọi LLM thật để hiểu ngữ nghĩa & điều phối tự nhiên như người phỏng vấn thực thụ
+        if latest_cand and self._has_active_llm():
+            history_text = "\n".join(
+                f"- {'AI' if t.speaker == SpeakerRole.AI else ('HR' if t.speaker == SpeakerRole.HR else 'Ứng viên')}: {t.text}"
+                for t in transcripts[-10:]
+            )
+            system_prompt = (
+                "Bạn là Chuyên viên Phỏng vấn AI chuyên nghiệp, lịch sự nhưng sắc bén, nói tiếng Việt tự nhiên.\n"
+                "Nhiệm vụ: đọc kỹ ý nghĩa câu trả lời mới nhất của ứng viên so với câu hỏi hiện tại và quyết định bước tiếp theo.\n"
+                "QUY TẮC BẮT BUỘC:\n"
+                "1. Không bao giờ cảm ơn máy móc nếu ứng viên trả lời lạc đề, né tránh, nói đùa hoặc có lời lẽ thiếu nghiêm túc.\n"
+                "2. Nếu ứng viên yêu cầu đọc lại / nhắc lại / giải thích câu hỏi -> intent='repeat_or_clarify', action='repeat' (nhắc lại rõ câu hỏi hiện tại).\n"
+                "3. Nếu ứng viên trả lời lạc đề (ví dụ hỏi Backend nhưng nói sang công nghệ/nội dung không liên quan) -> intent='off_topic', action='redirect' (chỉ ra nhẹ nhàng sự lệch trọng tâm và dẫn ứng viên quay lại câu hỏi hiện tại).\n"
+                "4. Nếu ứng viên nói đùa, công kích, xúc phạm hoặc thừa nhận gian dối -> intent='inappropriate', action='redirect' (giữ thái độ bình tĩnh, chuyên nghiệp, nhắc tập trung vào buổi phỏng vấn và mời trả lời lại câu hỏi hiện tại).\n"
+                "5. Nếu ứng viên trả lời còn quá chung chung/ngắn hoặc có cảnh báo nghi đọc kịch bản -> intent='partial', action='follow_up' (hỏi đào sâu 1 câu sát với ý vừa nêu hoặc yêu cầu ví dụ sự cố thực tế).\n"
+                "6. Nếu ứng viên trả lời đúng trọng tâm -> intent='answered'. Nếu còn câu hỏi kế tiếp dự kiến thì action='next_question' (nhận xét ngắn 1 câu bám sát chi tiết ứng viên vừa chia sẻ rồi chuyển sang câu hỏi kế tiếp). Nếu đã là câu cuối thì action='finish' (cảm ơn và kết thúc lịch sự).\n"
+                "7. Viết trường reply ngắn gọn 1-3 câu tự nhiên như đang nói chuyện, KHÔNG dùng markdown (** , *, gạch đầu dòng) để đọc giọng nói mượt mà.\n"
+                "Chỉ trả về đúng 1 JSON object hợp lệ."
+            )
+            user_prompt = (
+                f"Vị trí tuyển dụng: {room.criteria.job_title}\n"
+                f"Tên ứng viên: {room.candidate_name}\n"
+                f"Tóm tắt CV: {(room.cv_summary or 'Không có')[:500]}\n"
+                f"Ngữ cảnh công ty: {(room.company_context or 'Chuẩn chuyên nghiệp')[:400]}\n"
+                f"Câu hỏi hiện tại ({current_idx + 1}/{len(plan)}): {current_question}\n"
+                f"Câu hỏi kế tiếp dự kiến: {next_planned_question or 'KHÔNG CÒN (đây là câu cuối)'}\n"
+                f"Cảnh báo nghi vấn đọc AI/kịch bản: {'CÓ - nên hỏi xác minh thực chiến' if needs_real_world_probe else 'Không'}\n"
+                f"Lịch sử hội thoại gần nhất:\n{history_text}\n\n"
+                f"Phát biểu mới nhất của ứng viên: {latest_text}\n\n"
+                "Trả về JSON theo mẫu:\n"
+                '{"intent":"answered|partial|off_topic|repeat_or_clarify|inappropriate","action":"next_question|follow_up|repeat|redirect|finish","reply":"..."}'
+            )
+            llm_data = await self._call_json_llm(system_prompt, user_prompt, temperature=0.2)
+            if isinstance(llm_data, dict):
+                raw_action = str(llm_data.get("action") or "").strip().lower()
+                reply_text = _clean_tts_plain_text(str(llm_data.get("reply") or ""))
+                if reply_text:
+                    if raw_action in {"repeat", "redirect", "follow_up"}:
+                        return reply_text, current_idx, False
+                    if raw_action == "finish":
+                        if current_idx >= len(plan) - 1 or len(ai_turns) >= max_total_ai_turns:
+                            return reply_text, len(plan) - 1, True
+                        # Nếu vẫn còn câu hỏi trong kế hoạch, không kết thúc sớm
+                        return reply_text, current_idx + 1, False
+                    if raw_action == "next_question":
+                        next_idx = current_idx + 1
+                        if next_idx >= len(plan):
+                            return closing_message, len(plan) - 1, True
+                        return reply_text, next_idx, False
+
+        # 2. Fallback thông minh khi chạy offline/mock hoặc LLM gặp lỗi
+        heuristic_intent = _classify_candidate_turn_heuristic(latest_text)
+        if heuristic_intent == "repeat_or_clarify":
+            return (
+                f"Chắc chắn rồi, mình xin nhắc lại câu hỏi hiện tại: {current_question}",
+                current_idx,
+                False,
+            )
+        if heuristic_intent == "inappropriate":
+            return (
+                "Mình đề nghị chúng ta giữ tác phong chuyên nghiệp và tập trung vào buổi phỏng vấn nhé. "
+                f"Mình xin quay lại câu hỏi hiện tại: {current_question}",
+                current_idx,
+                False,
+            )
+
+        if needs_real_world_probe:
             probe_real = (
                 "Câu trả lời vừa rồi khá tổng quan. Để xác minh thực chiến, bạn có thể kể cụ thể một sự cố thực tế "
                 "bạn từng tự tay debug trong dự án, nguyên nhân gốc và lệnh hoặc bước xử lý cụ thể?"
             )
             return probe_real, current_idx, False
 
-        if latest_cand and word_count < 10 and len(ai_turns) < max_turns_limit and current_idx < len(plan) - 1:
+        if latest_cand and word_count < 10 and current_idx < len(plan) - 1:
             probe = (
-                "Cảm ơn chia sẻ của bạn. Bạn có thể nói rõ hơn một chút về tình huống cụ thể, "
+                "Bạn có thể nói rõ hơn một chút về tình huống cụ thể, "
                 "cách bạn trực tiếp xử lý và kết quả đạt được được không?"
             )
             return probe, current_idx, False
 
         next_idx = current_idx + 1
-        if next_idx >= len(plan) or len(cand_turns) >= len(plan):
-            closing = (
-                f"Cảm ơn {room.candidate_name} đã dành thời gian tham gia buổi phỏng vấn vị trí {room.criteria.job_title}. "
-                "AI đã ghi nhận đầy đủ các câu trả lời của bạn để gửi báo cáo đánh giá tới bộ phận Nhân sự. Chúc bạn một ngày tốt lành!"
-            )
-            return closing, len(plan) - 1, True
+        if next_idx >= len(plan):
+            return closing_message, len(plan) - 1, True
 
         next_question = plan[next_idx]
-        if word_count >= 20:
-            ack = "Cảm ơn chia sẻ rất cụ thể của bạn."
-        else:
-            ack = "Cảm ơn câu trả lời của bạn."
+        ack = (
+            "Cảm ơn chia sẻ rất cụ thể của bạn."
+            if word_count >= 20
+            else "Mình đã ghi nhận câu trả lời của bạn."
+        )
         return f"{ack} Câu hỏi tiếp theo: {next_question}", next_idx, False
 
     @staticmethod

@@ -70,24 +70,189 @@ class DeterministicHashEmbeddings:
         return self.embed_documents(input)
 
 
+class GeminiAPIEmbeddings:
+    """
+    Embedding Provider gọi trực tiếp Google Gemini Embeddings REST API qua httpx.
+    Nhẹ RAM (~0 MB model overhead), phù hợp triển khai trên cloud 512 MB RAM (Render Free/Starter).
+    """
+
+    DEFAULT_MODEL = "gemini-embedding-001"
+    FALLBACK_MODEL = "text-embedding-004"
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str = DEFAULT_MODEL,
+        output_dimensionality: int = 768,
+        timeout: float = 30.0,
+    ) -> None:
+        self.api_key = api_key
+        raw = (model_name or "").strip()
+        if not raw or raw.startswith("sentence-transformers/"):
+            raw = self.DEFAULT_MODEL
+        if raw.startswith("models/"):
+            raw = raw[len("models/"):]
+        self.model_name = raw
+        self.output_dimensionality = output_dimensionality
+        self.timeout = timeout
+
+    def _post_with_fallback(self, action: str, payload_builder: Callable[[str], Dict[str, Any]]) -> Dict[str, Any]:
+        import httpx
+
+        models_to_try = [self.model_name]
+        if self.model_name == self.DEFAULT_MODEL:
+            models_to_try.append(self.FALLBACK_MODEL)
+
+        last_exc: Optional[Exception] = None
+        with httpx.Client(timeout=self.timeout) as client:
+            for idx, model in enumerate(models_to_try):
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:{action}"
+                resp = client.post(url, params={"key": self.api_key}, json=payload_builder(model))
+                if resp.status_code == 404 and idx + 1 < len(models_to_try):
+                    logger.warning(
+                        "Gemini embedding model '%s' trả 404, thử fallback '%s'.",
+                        model,
+                        models_to_try[idx + 1],
+                    )
+                    continue
+                try:
+                    resp.raise_for_status()
+                except Exception as exc:
+                    last_exc = exc
+                    raise
+                if model != self.model_name:
+                    self.model_name = model
+                return resp.json()
+
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("Không thể gọi Gemini Embeddings API.")
+
+    def embed_query(self, text: str) -> List[float]:
+        data = self._post_with_fallback(
+            "embedContent",
+            lambda model: {
+                "model": f"models/{model}",
+                "content": {"parts": [{"text": text or " "}]},
+                "taskType": "RETRIEVAL_QUERY",
+                "outputDimensionality": self.output_dimensionality,
+            },
+        )
+        return [float(v) for v in data["embedding"]["values"]]
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+        results: List[List[float]] = []
+        batch_size = 50
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i : i + batch_size]
+            data = self._post_with_fallback(
+                "batchEmbedContents",
+                lambda model, _batch=batch: {
+                    "requests": [
+                        {
+                            "model": f"models/{model}",
+                            "content": {"parts": [{"text": t or " "}]},
+                            "taskType": "RETRIEVAL_DOCUMENT",
+                            "outputDimensionality": self.output_dimensionality,
+                        }
+                        for t in _batch
+                    ]
+                },
+            )
+            results.extend([[float(v) for v in item["values"]] for item in data["embeddings"]])
+        return results
+
+    def __call__(self, input: Union[str, List[str]]) -> Any:
+        if isinstance(input, str):
+            return self.embed_query(input)
+        return self.embed_documents(input)
+
+
+class OpenAIAPIEmbeddings:
+    """
+    Embedding Provider gọi trực tiếp OpenAI SDK đã có sẵn trong requirements.txt (không cần langchain-openai).
+    """
+
+    DEFAULT_MODEL = "text-embedding-3-small"
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str = DEFAULT_MODEL,
+        base_url: Optional[str] = None,
+    ) -> None:
+        raw = (model_name or "").strip()
+        if not raw or raw.startswith("sentence-transformers/"):
+            raw = self.DEFAULT_MODEL
+        self.model_name = raw
+        self.api_key = api_key
+        self.base_url = base_url
+        self._client: Any = None
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from openai import OpenAI
+
+            kwargs: Dict[str, Any] = {"api_key": self.api_key}
+            if self.base_url:
+                kwargs["base_url"] = self.base_url
+            self._client = OpenAI(**kwargs)
+        return self._client
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+        client = self._get_client()
+        results: List[List[float]] = []
+        batch_size = 100
+        for i in range(0, len(texts), batch_size):
+            batch = [t or " " for t in texts[i : i + batch_size]]
+            resp = client.embeddings.create(model=self.model_name, input=batch)
+            results.extend([[float(v) for v in item.embedding] for item in resp.data])
+        return results
+
+    def embed_query(self, text: str) -> List[float]:
+        return self.embed_documents([text])[0]
+
+    def __call__(self, input: Union[str, List[str]]) -> Any:
+        if isinstance(input, str):
+            return self.embed_query(input)
+        return self.embed_documents(input)
+
+
 def get_embedding_function() -> Any:
     """
     Khởi tạo mô hình Embedding phù hợp theo cấu hình trong Settings.
-    Ưu tiên HuggingFace/OpenAI, tự động fallback sang DeterministicHashEmbeddings khi cần.
+    Hỗ trợ 'gemini' (API nhẹ RAM), 'openai' (API nhẹ RAM), 'local' (hash 0 MB), và 'huggingface'.
     """
     settings = get_settings()
+    provider = (settings.EMBEDDING_PROVIDER or "huggingface").strip().lower()
 
-    if settings.EMBEDDING_PROVIDER == "openai" and settings.OPENAI_API_KEY:
+    if provider == "gemini" and settings.GOOGLE_API_KEY:
+        logger.info("Sử dụng GeminiAPIEmbeddings (model=%s).", settings.EMBEDDING_MODEL_NAME)
+        return GeminiAPIEmbeddings(
+            api_key=settings.GOOGLE_API_KEY,
+            model_name=settings.EMBEDDING_MODEL_NAME,
+        )
+
+    if provider == "openai" and settings.OPENAI_API_KEY:
         try:
-            from langchain_openai import OpenAIEmbeddings
-            return OpenAIEmbeddings(
-                openai_api_key=settings.OPENAI_API_KEY,
-                model="text-embedding-3-small",
+            logger.info("Sử dụng OpenAIAPIEmbeddings (model=%s).", settings.EMBEDDING_MODEL_NAME)
+            return OpenAIAPIEmbeddings(
+                api_key=settings.OPENAI_API_KEY,
+                model_name=settings.EMBEDDING_MODEL_NAME,
+                base_url=settings.OPENAI_BASE_URL,
             )
-        except ImportError:
-            logger.warning("langchain-openai chưa được cài đặt, chuyển sang HuggingFace.")
+        except Exception as e:
+            logger.warning("Không thể khởi tạo OpenAIAPIEmbeddings (%s), thử fallback.", e)
 
-    if settings.EMBEDDING_PROVIDER == "huggingface":
+    if provider in ("local", "hash", "deterministic"):
+        logger.info("Sử dụng DeterministicHashEmbeddings (0 MB RAM).")
+        return DeterministicHashEmbeddings(dimension=384)
+
+    if provider == "huggingface":
         try:
             import os
             # Kích hoạt chế độ offline để tải tức thì từ local cache, không chờ network timeout
@@ -99,7 +264,20 @@ def get_embedding_function() -> Any:
                 model_kwargs={"device": settings.EMBEDDING_DEVICE},
             )
         except Exception as e:
-            logger.info("Chưa có huggingface embeddings (%s), kích hoạt Deterministic Embeddings.", e)
+            logger.info("Chưa có huggingface embeddings (%s), kiểm tra API/Deterministic fallback.", e)
+            if settings.GOOGLE_API_KEY:
+                logger.info("Tự động chuyển sang GeminiAPIEmbeddings do thiếu HuggingFace.")
+                return GeminiAPIEmbeddings(
+                    api_key=settings.GOOGLE_API_KEY,
+                    model_name=settings.EMBEDDING_MODEL_NAME,
+                )
+            if settings.OPENAI_API_KEY:
+                logger.info("Tự động chuyển sang OpenAIAPIEmbeddings do thiếu HuggingFace.")
+                return OpenAIAPIEmbeddings(
+                    api_key=settings.OPENAI_API_KEY,
+                    model_name=settings.EMBEDDING_MODEL_NAME,
+                    base_url=settings.OPENAI_BASE_URL,
+                )
 
     return DeterministicHashEmbeddings(dimension=384)
 

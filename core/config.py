@@ -70,7 +70,7 @@ class Settings(_SETTINGS_BASE):
     # --- Cấu hình Mô hình Embedding ---
     EMBEDDING_PROVIDER: str = Field(
         default="huggingface",
-        description="Nhà cung cấp embedding: 'huggingface', 'openai', hoặc 'local'",
+        description="Nhà cung cấp embedding: 'huggingface', 'gemini', 'openai', hoặc 'local'",
     )
     EMBEDDING_MODEL_NAME: str = Field(
         default="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",

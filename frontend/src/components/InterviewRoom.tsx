@@ -34,7 +34,9 @@ import { useSpeechInterview } from '../hooks/useSpeechInterview';
 import {
   buildInterviewWsUrl,
   endInterviewRoom,
+  leaveInterviewRoom,
   startInterviewRoom,
+  submitProctoringEvent,
 } from '../services/api';
 import type {
   InterviewReport,
@@ -134,6 +136,10 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
   const [wsConnected, setWsConnected] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [endingBusy, setEndingBusy] = useState(false);
+  const [hasLeftRoom, setHasLeftRoom] = useState(false);
+  const [tabWarningModal, setTabWarningModal] = useState<{ count: number; max: number } | null>(null);
+  const [terminatedReason, setTerminatedReason] = useState<string | null>(null);
+  const [participantLeftBanner, setParticipantLeftBanner] = useState<string | null>(null);
   const [completionBanner, setCompletionBanner] = useState<string | null>(null);
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
 
@@ -151,17 +157,28 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
     }
   }, []);
 
+  const terminateDueToTabSwitchRef = useRef<(maxWarnings: number) => void>(() => undefined);
+
   const proctoring = useProctoringMonitor({
-    active: hasJoined && roomStatus !== 'completed',
+    active: hasJoined && roomStatus !== 'completed' && !hasLeftRoom && !terminatedReason,
     role: joinInfo.role,
     camEnabled,
     videoStageRef,
     localVideoRef,
+    maxTabWarnings: 2,
     onEmitEvent: (ev) => {
       sendWsPayload({
         type: 'proctoring_event',
         ...ev,
       });
+    },
+    onTabSwitchViolation: (count, max) => {
+      if (count <= max) {
+        setTabWarningModal({ count, max });
+      } else {
+        setTabWarningModal(null);
+        terminateDueToTabSwitchRef.current(max);
+      }
     },
   });
 
@@ -202,7 +219,7 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
 
     let cancelled = false;
     async function initLocalPreview() {
-      if (!camEnabled && !micEnabled) {
+      if (!camEnabled) {
         if (localStreamRef.current) {
           localStreamRef.current.getTracks().forEach((t) => t.stop());
           localStreamRef.current = null;
@@ -210,13 +227,14 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
-        setMediaNotice('Trình duyệt không hỗ trợ camera/micro trực tiếp; bạn vẫn có thể chat & dùng transcript.');
+        setMediaNotice('Trình duyệt không hỗ trợ camera trực tiếp; bạn vẫn có thể chat & dùng transcript.');
         return;
       }
       try {
+        // Chỉ mở video cho khung xem trước (thẻ <video muted>), không mở trùng luồng micro với STT
         const stream = await navigator.mediaDevices.getUserMedia({
           video: camEnabled,
-          audio: micEnabled,
+          audio: false,
         });
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
@@ -231,7 +249,7 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
         }
         setMediaNotice(null);
       } catch {
-        setMediaNotice('Chưa cấp quyền Camera/Mic (hoặc thiết bị đang bận). Bạn vẫn có thể phỏng vấn qua văn bản.');
+        setMediaNotice('Chưa cấp quyền Camera (hoặc thiết bị đang bận). Bạn vẫn có thể phỏng vấn qua micro/văn bản.');
       }
     }
 
@@ -239,7 +257,7 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [camEnabled, micEnabled, useLiveKit]);
+  }, [camEnabled, useLiveKit]);
 
   useEffect(() => {
     return () => {
@@ -274,7 +292,6 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
     ws.onopen = async () => {
       setWsConnected(true);
       if (joinInfo.mode === 'ai_interviewer') {
-        await startInterviewRoom(roomId, token);
         ws.send(JSON.stringify({ type: 'ai_start' }));
       } else if (roomStatus === 'waiting') {
         await startInterviewRoom(roomId, token);
@@ -324,9 +341,16 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
             lastSpokenAiIdRef.current = aiKey;
             void speech.speakAiText(qText);
           }
+        } else if (msgType === 'participant_left' && isHr) {
+          setParticipantLeftBanner(
+            typeof msg.message === 'string' ? msg.message : 'Ứng viên đã rời phòng phỏng vấn.'
+          );
         } else if (msgType === 'interview_completed') {
           setRoomStatus('completed');
           speech.stopRecognition();
+          if (!isHr) {
+            void proctoring.exitFullscreenSafe();
+          }
           if (isHr && msg.report) {
             setFinalReport(msg.report as InterviewReport);
           } else if (typeof msg.message === 'string') {
@@ -357,10 +381,43 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
   }, [hasJoined, roomId, token]);
 
   const handleJoinMeeting = () => {
+    if (!isHr) {
+      // Gọi trực tiếp trong click handler để trình duyệt cho phép phóng to toàn màn hình (F11)
+      void proctoring.enterFullscreen();
+    }
     setHasJoined(true);
     if (speech.speechSupported && micEnabled) {
       speech.startRecognition();
     }
+  };
+
+  terminateDueToTabSwitchRef.current = (maxWarnings: number) => {
+    const reason = `Buổi phỏng vấn đã tự động kết thúc do bạn chuyển tab vượt quá giới hạn ${maxWarnings} lần cảnh báo.`;
+    setTerminatedReason(reason);
+    speech.stopAiSpeaking();
+    speech.stopRecognition();
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    void proctoring.exitFullscreenSafe();
+    void (async () => {
+      await submitProctoringEvent(roomId, token, {
+        event_type: 'tab_switch',
+        severity: 'high',
+        title: `Tự động kết thúc: Chuyển tab vượt quá ${maxWarnings} lần cảnh báo`,
+        detail: `Hệ thống đã chấm dứt phiên phỏng vấn của ứng viên ${joinInfo.candidate_name} do chuyển tab lần thứ ${maxWarnings + 1}.`,
+      });
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+      await leaveInterviewRoom(roomId, token);
+    })();
   };
 
   const handleSendText = (e: React.FormEvent) => {
@@ -386,7 +443,29 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
 
   const handleEndInterview = async () => {
     if (!isHr) {
-      onExit?.();
+      setEndingBusy(true);
+      speech.stopAiSpeaking();
+      speech.stopRecognition();
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+      await leaveInterviewRoom(roomId, token);
+      await proctoring.exitFullscreenSafe();
+      setEndingBusy(false);
+      if (onExit) {
+        onExit();
+      } else {
+        setHasLeftRoom(true);
+      }
       return;
     }
     setEndingBusy(true);
@@ -450,6 +529,42 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
     const secs = elapsedSec % 60;
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }, [elapsedSec]);
+
+  // -1. Màn hình kết thúc tự động do vi phạm quy chế chuyển tab
+  if (!isHr && terminatedReason) {
+    return (
+      <div className="min-h-screen bg-[#202124] text-white flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-[#292A2D] border border-red-400/40 rounded-3xl p-8 text-center space-y-4 shadow-2xl">
+          <div className="w-14 h-14 rounded-full bg-red-500/20 text-red-300 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-7 h-7" />
+          </div>
+          <h1 className="text-xl font-semibold text-red-200">Phiên phỏng vấn đã kết thúc</h1>
+          <p className="text-sm text-gray-300 leading-relaxed">{terminatedReason}</p>
+          <p className="text-xs text-gray-400">
+            Camera và Micro đã được ngắt hoàn toàn. Hệ thống đã gửi nhật ký sự kiện tới bộ phận Nhân sự.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // 0. Màn hình xác nhận đã rời phòng cho Ứng viên (/join/...)
+  if (!isHr && hasLeftRoom) {
+    return (
+      <div className="min-h-screen bg-[#202124] text-white flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-[#292A2D] border border-white/10 rounded-3xl p-8 text-center space-y-4 shadow-2xl">
+          <div className="w-14 h-14 rounded-full bg-emerald-500/20 text-emerald-300 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-7 h-7" />
+          </div>
+          <h1 className="text-xl font-semibold">Bạn đã rời phòng phỏng vấn</h1>
+          <p className="text-sm text-gray-300 leading-relaxed">
+            Cảm ơn <strong>{joinInfo.candidate_name}</strong> đã tham gia buổi phỏng vấn cho vị trí{' '}
+            <strong>{joinInfo.job_title}</strong>. Camera và Micro đã được ngắt hoàn toàn. Bạn có thể đóng tab trình duyệt này.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   // 1. Màn hình Pre-Join (Kiểm tra Camera/Mic + Thông báo AI Consent)
   if (!hasJoined) {
@@ -522,8 +637,9 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
               </div>
               <p>
                 Cuộc họp này sử dụng AI chuyển đổi giọng nói thành văn bản (transcript) theo thời gian thực để
-                hỗ trợ đánh giá chuyên môn, đồng thời ghi nhận các trạng thái chuyển tab, dán văn bản và khung
-                hình camera nhằm đảm bảo tính công bằng cho buổi phỏng vấn.
+                hỗ trợ đánh giá chuyên môn. Khi tham gia, trình duyệt sẽ tự động bật <strong>toàn màn hình</strong>;
+                hệ thống ghi nhận chuyển tab (tối đa <strong>2 lần cảnh báo</strong>, lần thứ 3 sẽ tự kết thúc phiên),
+                dán văn bản và khung hình camera để đảm bảo công bằng.
               </p>
               <label className="flex items-start gap-2 pt-1 cursor-pointer select-none text-white">
                 <input
@@ -731,6 +847,19 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {!isHr && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-xs border font-medium ${
+                proctoring.tabSwitchCount === 0
+                  ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                  : proctoring.tabSwitchCount === 1
+                    ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                    : 'bg-red-500/20 border-red-400/40 text-red-300'
+              }`}
+            >
+              Cảnh báo tab: {Math.min(proctoring.tabSwitchCount, 2)}/2
+            </span>
+          )}
           {speech.isAiSpeaking && (
             <div className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs">
               <Volume2 className="w-3.5 h-3.5 animate-pulse" />
@@ -747,6 +876,19 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         {/* Video Area */}
         <div className="flex-1 min-w-0 min-h-0 relative p-3 flex flex-col gap-3">
+          {participantLeftBanner && isHr && (
+            <div className="rounded-xl bg-amber-500/20 border border-amber-400/40 px-4 py-2.5 text-sm text-amber-200 flex items-center justify-between gap-2">
+              <span>{participantLeftBanner}</span>
+              <button
+                type="button"
+                onClick={() => setParticipantLeftBanner(null)}
+                className="px-2.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-xs shrink-0"
+              >
+                Ẩn
+              </button>
+            </div>
+          )}
+
           {completionBanner && (
             <div className="rounded-xl bg-emerald-600/25 border border-emerald-400/40 px-4 py-2.5 text-sm text-emerald-200 flex items-center justify-between">
               <span>{completionBanner}</span>
@@ -889,11 +1031,7 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
                     <span className="text-gray-200 truncate">
                       {speech.pendingSpeechText
                         ? `"${speech.pendingSpeechText}"`
-                        : speech.silenceCountdownSec !== null
-                          ? `Phát hiện bạn tạm ngưng nói — tự gửi cho AI sau ${speech.silenceCountdownSec.toFixed(1)}s...`
-                          : speech.isSpeakingDetected
-                            ? 'Đang nghe câu trả lời của bạn...'
-                            : 'Đến lượt bạn — hãy nói vào Micro (ngưng 2.2s hoặc bấm nút để gửi)'}
+                        : 'Đang ghi nhận câu trả lời (không giới hạn thời gian im lặng) — nói xong hãy bấm "Nộp câu trả lời (Gửi AI)"'}
                     </span>
                   </>
                 )}
@@ -914,7 +1052,7 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
                   className="px-3.5 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1.5 shrink-0 shadow"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Trả lời xong (Gửi AI)</span>
+                  <span>Nộp câu trả lời (Gửi AI)</span>
                 </button>
               ) : null}
             </div>
@@ -1345,6 +1483,81 @@ export const InterviewRoom: React.FC<InterviewRoomProps> = ({
           )}
         </aside>
       </div>
+
+      {/* Modal cảnh báo chuyển tab (2 lần cảnh báo cho Ứng viên) */}
+      {!isHr && tabWarningModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div
+            className={`max-w-md w-full rounded-3xl p-6 md:p-7 border shadow-2xl text-center space-y-4 ${
+              tabWarningModal.count >= tabWarningModal.max
+                ? 'bg-[#2B1F21] border-red-400/50'
+                : 'bg-[#2B261C] border-amber-400/50'
+            }`}
+          >
+            <div
+              className={`w-14 h-14 rounded-full flex items-center justify-center mx-auto ${
+                tabWarningModal.count >= tabWarningModal.max
+                  ? 'bg-red-500/20 text-red-300'
+                  : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+            <h2 className="text-lg font-semibold text-white">
+              {tabWarningModal.count >= tabWarningModal.max
+                ? `Cảnh báo cuối cùng (${tabWarningModal.count}/${tabWarningModal.max})`
+                : `Cảnh báo chuyển tab (${tabWarningModal.count}/${tabWarningModal.max})`}
+            </h2>
+            <p className="text-sm text-gray-200 leading-relaxed">
+              {tabWarningModal.count >= tabWarningModal.max
+                ? 'Hệ thống phát hiện bạn đã rời khỏi tab phỏng vấn lần thứ 2. Nếu tiếp tục chuyển tab thêm 1 lần nữa, buổi phỏng vấn sẽ tự động kết thúc ngay lập tức và gửi báo cáo tới HR.'
+                : 'Hệ thống phát hiện bạn vừa rời khỏi tab phỏng vấn. Vui lòng giữ nguyên màn hình này trong suốt buổi phỏng vấn. Bạn còn 1 lần cảnh báo trước khi phiên tự kết thúc.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setTabWarningModal(null);
+                void proctoring.enterFullscreen();
+              }}
+              className={`w-full py-2.5 px-4 rounded-full text-sm font-semibold text-white transition-colors ${
+                tabWarningModal.count >= tabWarningModal.max
+                  ? 'bg-red-600 hover:bg-red-500'
+                  : 'bg-amber-600 hover:bg-amber-500'
+              }`}
+            >
+              Tôi đã hiểu & Quay lại Toàn màn hình
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Lớp phủ yêu cầu bật lại chế độ Toàn màn hình (Fullscreen) cho Ứng viên */}
+      {!isHr &&
+        hasJoined &&
+        roomStatus !== 'completed' &&
+        !hasLeftRoom &&
+        !terminatedReason &&
+        !proctoring.isFullscreen &&
+        !tabWarningModal && (
+          <div className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="max-w-md w-full bg-[#292A2D] border border-blue-400/40 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+              <div className="w-12 h-12 rounded-full bg-blue-500/20 text-blue-300 flex items-center justify-center mx-auto">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <h2 className="text-lg font-semibold text-white">Yêu cầu chế độ Toàn màn hình</h2>
+              <p className="text-sm text-gray-300 leading-relaxed">
+                Để đảm bảo tính công bằng trong buổi phỏng vấn, vui lòng bật lại chế độ toàn màn hình (tương tự nhấn F11) để tiếp tục.
+              </p>
+              <button
+                type="button"
+                onClick={() => void proctoring.enterFullscreen()}
+                className="w-full py-2.5 px-4 rounded-full bg-[#1A73E8] hover:bg-[#1557B0] text-sm font-semibold text-white transition-colors"
+              >
+                Bật lại Toàn màn hình (F11)
+              </button>
+            </div>
+          </div>
+        )}
     </div>
   );
 };

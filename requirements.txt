@@ -25,7 +25,9 @@ docx2txt>=0.8
 pandas>=2.2.0
 openpyxl>=3.1.0
 openai>=1.0.0
+# TTS tiếng Việt cho Phỏng vấn AI: Edge TTS (chính, có retry) -> gTTS (fallback sạch, tránh giọng eSpeak rè trên Linux)
 edge-tts>=6.1.12
+gTTS>=2.5.0
 
 # --- Testing ---
 pytest>=8.0.0

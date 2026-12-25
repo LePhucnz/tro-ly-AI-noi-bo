@@ -55,8 +55,6 @@ interface UseSpeechInterviewOptions {
   onFinalText: (text: string) => void;
 }
 
-const SILENCE_FLUSH_MS_SPEECH = 2400;
-const SILENCE_FLUSH_MS_VAD = 2200;
 const VAD_RMS_THRESHOLD = 0.014;
 
 /**
@@ -97,16 +95,19 @@ export function useSpeechInterview({
   const wantListenRef = useRef(false);
   const aiSpeakingRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const speakSeqRef = useRef(0);
+  const resumeTimerRef = useRef<number | null>(null);
   const onInterimRef = useRef(onInterimText);
   const onFinalRef = useRef(onFinalText);
   onInterimRef.current = onInterimText;
   onFinalRef.current = onFinalText;
 
-  // Refs cho Web Speech API (với silence debounce)
+  // Refs cho Web Speech API (chỉ nộp khi ứng viên bấm nút)
   const recRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const finalSegmentsRef = useRef<string[]>([]);
   const lastInterimRef = useRef('');
-  const speechFlushTimerRef = useRef<number | null>(null);
 
   // Refs cho Server VAD (MediaRecorder + AudioContext)
   const vadStreamRef = useRef<MediaStream | null>(null);
@@ -114,19 +115,9 @@ export function useSpeechInterview({
   const vadTimerRef = useRef<number | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const hasSpokenInTurnRef = useRef(false);
-  const lastVoiceAtRef = useRef(0);
   const isFlushingVadRef = useRef(false);
 
-  const clearSpeechFlushTimer = useCallback(() => {
-    if (speechFlushTimerRef.current !== null) {
-      window.clearTimeout(speechFlushTimerRef.current);
-      speechFlushTimerRef.current = null;
-    }
-  }, []);
-
   const flushBrowserSpeechBuffer = useCallback(() => {
-    clearSpeechFlushTimer();
     const combined = [...finalSegmentsRef.current, lastInterimRef.current]
       .map((s) => s.trim())
       .filter(Boolean)
@@ -141,7 +132,7 @@ export function useSpeechInterview({
     if (combined) {
       onFinalRef.current(combined);
     }
-  }, [clearSpeechFlushTimer]);
+  }, []);
 
   const stopVadEngine = useCallback((discardChunks: boolean) => {
     if (vadTimerRef.current !== null) {
@@ -170,14 +161,12 @@ export function useSpeechInterview({
       void audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
     }
-    hasSpokenInTurnRef.current = false;
     setIsSpeakingDetected(false);
     setSilenceCountdownSec(null);
     setMicLevel(0);
   }, []);
 
   const pauseListeningKeepIntent = useCallback(() => {
-    clearSpeechFlushTimer();
     if (recRef.current) {
       try {
         recRef.current.onend = null;
@@ -189,7 +178,7 @@ export function useSpeechInterview({
     }
     stopVadEngine(true);
     setIsListening(false);
-  }, [clearSpeechFlushTimer, stopVadEngine]);
+  }, [stopVadEngine]);
 
   const stopRecognition = useCallback(() => {
     wantListenRef.current = false;
@@ -210,7 +199,13 @@ export function useSpeechInterview({
 
     try {
       setSpeechError(null);
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       if (!wantListenRef.current || aiSpeakingRef.current || !enabledRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -239,8 +234,6 @@ export function useSpeechInterview({
       const startRecorder = () => {
         if (!vadStreamRef.current || !wantListenRef.current || aiSpeakingRef.current) return;
         chunksRef.current = [];
-        hasSpokenInTurnRef.current = false;
-        lastVoiceAtRef.current = 0;
         const mimeType = pickRecorderMimeType();
         const rec = mimeType
           ? new MediaRecorder(vadStreamRef.current, { mimeType })
@@ -257,6 +250,7 @@ export function useSpeechInterview({
       startRecorder();
       setIsListening(true);
 
+      // Chỉ đo mức âm lượng Micro để hiển thị trực quan; KHÔNG tự nộp bài khi im lặng
       vadTimerRef.current = window.setInterval(() => {
         if (!analyser || !timeData || !wantListenRef.current || aiSpeakingRef.current || isFlushingVadRef.current) {
           return;
@@ -270,61 +264,8 @@ export function useSpeechInterview({
         const rms = Math.sqrt(sumSq / timeData.length);
         const level = Math.min(100, Math.round((rms / 0.12) * 100));
         setMicLevel(level);
-
-        const now = Date.now();
-        if (rms >= VAD_RMS_THRESHOLD) {
-          hasSpokenInTurnRef.current = true;
-          lastVoiceAtRef.current = now;
-          setIsSpeakingDetected(true);
-          setSilenceCountdownSec(null);
-        } else if (hasSpokenInTurnRef.current && lastVoiceAtRef.current > 0) {
-          const silentMs = now - lastVoiceAtRef.current;
-          const remainingSec = Math.max(0, Number(((SILENCE_FLUSH_MS_VAD - silentMs) / 1000).toFixed(1)));
-          setSilenceCountdownSec(remainingSec);
-
-          if (silentMs >= SILENCE_FLUSH_MS_VAD && !isFlushingVadRef.current) {
-            isFlushingVadRef.current = true;
-            setSilenceCountdownSec(null);
-            setIsSpeakingDetected(false);
-            const activeRec = recorderRef.current;
-            if (!activeRec || activeRec.state === 'inactive') {
-              isFlushingVadRef.current = false;
-              return;
-            }
-
-            activeRec.onstop = async () => {
-              const recordedChunks = chunksRef.current.slice();
-              const recMime = activeRec.mimeType || 'audio/webm';
-              chunksRef.current = [];
-              hasSpokenInTurnRef.current = false;
-              lastVoiceAtRef.current = 0;
-
-              if (wantListenRef.current && !aiSpeakingRef.current && enabledRef.current) {
-                startRecorder();
-              }
-
-              const blob = new Blob(recordedChunks, { type: recMime });
-              if (blob.size >= 1500) {
-                setIsTranscribing(true);
-                const res = await transcribeInterviewAudio(blob);
-                setIsTranscribing(false);
-                if (res.ok && res.text) {
-                  setSpeechError(null);
-                  onFinalRef.current(res.text);
-                } else if (!res.ok && res.error) {
-                  setSpeechError(res.error);
-                }
-              }
-              isFlushingVadRef.current = false;
-            };
-
-            try {
-              activeRec.stop();
-            } catch {
-              isFlushingVadRef.current = false;
-            }
-          }
-        }
+        setIsSpeakingDetected(rms >= VAD_RMS_THRESHOLD);
+        setSilenceCountdownSec(null);
       }, 100);
     } catch {
       setSpeechError('Không truy cập được Micro để thu âm (vui lòng cấp quyền Micro hoặc gõ văn bản bên dưới).');
@@ -345,14 +286,6 @@ export function useSpeechInterview({
       rec.continuous = true;
       rec.interimResults = true;
 
-      const scheduleAutoFlush = () => {
-        clearSpeechFlushTimer();
-        setSilenceCountdownSec(Number((SILENCE_FLUSH_MS_SPEECH / 1000).toFixed(1)));
-        speechFlushTimerRef.current = window.setTimeout(() => {
-          flushBrowserSpeechBuffer();
-        }, SILENCE_FLUSH_MS_SPEECH);
-      };
-
       rec.onresult = (event) => {
         let interim = '';
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -369,10 +302,8 @@ export function useSpeechInterview({
         const preview = [...finalSegmentsRef.current, interim].filter(Boolean).join(' ').trim();
         setPendingSpeechText(preview);
         setIsSpeakingDetected(Boolean(preview));
+        setSilenceCountdownSec(null);
         onInterimRef.current(preview);
-        if (preview) {
-          scheduleAutoFlush();
-        }
       };
 
       rec.onerror = (ev) => {
@@ -385,6 +316,11 @@ export function useSpeechInterview({
 
       rec.onend = () => {
         recRef.current = null;
+        // Bảo toàn đoạn chữ tạm trước khi trình duyệt tự khởi động lại phiên nghe sau khoảng lặng
+        if (lastInterimRef.current.trim()) {
+          finalSegmentsRef.current.push(lastInterimRef.current.trim());
+          lastInterimRef.current = '';
+        }
         if (wantListenRef.current && !aiSpeakingRef.current && enabledRef.current) {
           window.setTimeout(() => {
             if (wantListenRef.current && !aiSpeakingRef.current && enabledRef.current) {
@@ -403,7 +339,7 @@ export function useSpeechInterview({
       setSpeechError('Không thể khởi động nhận diện giọng nói trên trình duyệt này.');
       setIsListening(false);
     }
-  }, [clearSpeechFlushTimer, flushBrowserSpeechBuffer]);
+  }, []);
 
   const startRecognition = useCallback(() => {
     wantListenRef.current = true;
@@ -439,8 +375,6 @@ export function useSpeechInterview({
         const recordedChunks = chunksRef.current.slice();
         const recMime = activeRec.mimeType || 'audio/webm';
         chunksRef.current = [];
-        hasSpokenInTurnRef.current = false;
-        lastVoiceAtRef.current = 0;
 
         if (wantListenRef.current && !aiSpeakingRef.current && enabledRef.current && vadStreamRef.current) {
           const nextMime = pickRecorderMimeType();
@@ -480,16 +414,33 @@ export function useSpeechInterview({
     });
   }, [flushBrowserSpeechBuffer, useBrowserSpeech]);
 
-  const stopAiSpeaking = useCallback(() => {
+  const stopActivePlayback = useCallback(() => {
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
     if (audioRef.current) {
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
       audioRef.current.pause();
       audioRef.current = null;
     }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+  }, []);
+
+  const stopAiSpeaking = useCallback(() => {
+    speakSeqRef.current += 1;
+    stopActivePlayback();
     aiSpeakingRef.current = false;
     setIsAiSpeaking(false);
     if (wantListenRef.current && enabledRef.current) {
@@ -499,12 +450,17 @@ export function useSpeechInterview({
         void startServerVad();
       }
     }
-  }, [startBrowserSpeech, startServerVad, useBrowserSpeech, useServerVad]);
+  }, [startBrowserSpeech, startServerVad, stopActivePlayback, useBrowserSpeech, useServerVad]);
 
   const speakAiText = useCallback(
     async (text: string) => {
       const clean = text.trim();
       if (!clean) return;
+
+      // Hủy tuyệt đối audio / request TTS cũ để tránh 2 giọng nói phát chồng lên nhau
+      const seq = speakSeqRef.current + 1;
+      speakSeqRef.current = seq;
+      stopActivePlayback();
 
       // Ngắt mic tạm thời khi AI nói nhưng luôn giữ wantListenRef để tự bật lại khi AI nói xong
       aiSpeakingRef.current = true;
@@ -512,50 +468,89 @@ export function useSpeechInterview({
       pauseListeningKeepIntent();
 
       const resumeIfWanted = () => {
+        if (seq !== speakSeqRef.current) return;
         aiSpeakingRef.current = false;
         setIsAiSpeaking(false);
-        if (wantListenRef.current && enabledRef.current) {
-          if (useBrowserSpeech) {
-            startBrowserSpeech();
-          } else if (useServerVad) {
-            void startServerVad();
-          }
+        if (resumeTimerRef.current !== null) {
+          window.clearTimeout(resumeTimerRef.current);
         }
+        // Chờ 400ms sau khi AI nói xong để tránh micro thu ngược tiếng vọng từ loa
+        resumeTimerRef.current = window.setTimeout(() => {
+          resumeTimerRef.current = null;
+          if (seq !== speakSeqRef.current) return;
+          if (wantListenRef.current && enabledRef.current) {
+            if (useBrowserSpeech) {
+              startBrowserSpeech();
+            } else if (useServerVad) {
+              void startServerVad();
+            }
+          }
+        }, 400);
       };
 
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
+
       try {
-        const blob = await fetchInterviewTTS(clean);
+        const blob = await fetchInterviewTTS(clean, controller.signal);
+        if (seq !== speakSeqRef.current) return;
+        if (ttsAbortRef.current === controller) {
+          ttsAbortRef.current = null;
+        }
         if (blob && blob.size > 0) {
           const url = URL.createObjectURL(blob);
           const audio = new Audio(url);
+          audioUrlRef.current = url;
           audioRef.current = audio;
           audio.onended = () => {
-            URL.revokeObjectURL(url);
-            audioRef.current = null;
+            if (audioUrlRef.current === url) {
+              URL.revokeObjectURL(url);
+              audioUrlRef.current = null;
+            }
+            if (audioRef.current === audio) {
+              audioRef.current = null;
+            }
             resumeIfWanted();
           };
           audio.onerror = () => {
-            URL.revokeObjectURL(url);
-            audioRef.current = null;
+            if (audioUrlRef.current === url) {
+              URL.revokeObjectURL(url);
+              audioUrlRef.current = null;
+            }
+            if (audioRef.current === audio) {
+              audioRef.current = null;
+            }
             resumeIfWanted();
           };
           await audio.play();
           return;
         }
       } catch {
-        // Fallback xuống Web SpeechSynthesis của trình duyệt
+        if (seq !== speakSeqRef.current) return;
       }
 
+      if (seq !== speakSeqRef.current) return;
+
+      // Fallback trình duyệt: chỉ dùng giọng tiếng Việt chất lượng (loại bỏ eSpeak rè trên Linux)
       if ('speechSynthesis' in window) {
         try {
-          window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(clean);
-          utter.lang = 'vi-VN';
-          utter.rate = 1.0;
-          utter.onend = resumeIfWanted;
-          utter.onerror = resumeIfWanted;
-          window.speechSynthesis.speak(utter);
-          return;
+          const voices = window.speechSynthesis.getVoices();
+          const goodViVoice = voices.find((v) => {
+            const lang = (v.lang || '').toLowerCase();
+            const name = (v.name || '').toLowerCase();
+            return lang.startsWith('vi') && !name.includes('espeak');
+          });
+          if (goodViVoice) {
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(clean);
+            utter.voice = goodViVoice;
+            utter.lang = goodViVoice.lang || 'vi-VN';
+            utter.rate = 1.0;
+            utter.onend = resumeIfWanted;
+            utter.onerror = resumeIfWanted;
+            window.speechSynthesis.speak(utter);
+            return;
+          }
         } catch {
           // ignore
         }
@@ -563,7 +558,7 @@ export function useSpeechInterview({
 
       resumeIfWanted();
     },
-    [pauseListeningKeepIntent, startBrowserSpeech, startServerVad, useBrowserSpeech, useServerVad]
+    [pauseListeningKeepIntent, startBrowserSpeech, startServerVad, stopActivePlayback, useBrowserSpeech, useServerVad]
   );
 
   // Dừng recognition nếu mic tắt hoặc cuộc họp kết thúc
@@ -578,16 +573,11 @@ export function useSpeechInterview({
   // Chỉ giải phóng Audio / Synthesis khi component unmount hẳn
   useEffect(() => {
     return () => {
+      speakSeqRef.current += 1;
+      stopActivePlayback();
       stopRecognition();
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
     };
-  }, [stopRecognition]);
+  }, [stopActivePlayback, stopRecognition]);
 
   return {
     sttEngine,

@@ -17,6 +17,8 @@ interface UseProctoringMonitorOptions {
   videoStageRef: React.RefObject<HTMLDivElement | null>;
   localVideoRef: React.RefObject<HTMLVideoElement | null>;
   onEmitEvent: (event: ProctoringEmitPayload) => void;
+  maxTabWarnings?: number;
+  onTabSwitchViolation?: (count: number, maxWarnings: number) => void;
 }
 
 const MEDIAPIPE_WASM_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm';
@@ -36,15 +38,29 @@ export function useProctoringMonitor({
   videoStageRef,
   localVideoRef,
   onEmitEvent,
+  maxTabWarnings = 2,
+  onTabSwitchViolation,
 }: UseProctoringMonitorOptions) {
   const [cameraAiStatus, setCameraAiStatus] = useState<'idle' | 'loading' | 'active' | 'unavailable'>('idle');
   const [faceCount, setFaceCount] = useState<number | null>(null);
+  const [tabSwitchCount, setTabSwitchCount] = useState<number>(0);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    return Boolean(document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element }).webkitFullscreenElement);
+  });
 
   const onEmitRef = useRef(onEmitEvent);
   onEmitRef.current = onEmitEvent;
 
+  const onTabViolationRef = useRef(onTabSwitchViolation);
+  onTabViolationRef.current = onTabSwitchViolation;
+
   const camEnabledRef = useRef(camEnabled);
   camEnabledRef.current = camEnabled;
+
+  const tabSwitchCountRef = useRef(0);
+  const lastTabViolationAtRef = useRef(0);
+  const hasEnteredFullscreenRef = useRef(false);
 
   const lastEmitAtRef = useRef<Record<string, number>>({});
   const emitWithCooldown = useCallback(
@@ -58,54 +74,106 @@ export function useProctoringMonitor({
     []
   );
 
+  const enterFullscreen = useCallback(async (): Promise<boolean> => {
+    if (typeof document === 'undefined') return false;
+    const doc = document as Document & { webkitFullscreenElement?: Element };
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+      hasEnteredFullscreenRef.current = true;
+      setIsFullscreen(true);
+      return true;
+    }
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        await el.webkitRequestFullscreen();
+      } else {
+        return false;
+      }
+      hasEnteredFullscreenRef.current = true;
+      setIsFullscreen(true);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const exitFullscreenSafe = useCallback(async (): Promise<void> => {
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (doc.fullscreenElement && typeof doc.exitFullscreen === 'function') {
+        await doc.exitFullscreen();
+      } else if (doc.webkitFullscreenElement && typeof doc.webkitExitFullscreen === 'function') {
+        await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+    setIsFullscreen(false);
+  }, []);
+
   const shouldMonitor = active && role === 'candidate';
 
-  // --- LỚP 1A: Theo dõi chuyển Tab & Rời cửa sổ ---
+  // --- LỚP 1A: Theo dõi chuyển Tab (cảnh báo tối đa maxTabWarnings lần), Blur & Thoát Fullscreen ---
   useEffect(() => {
     if (!shouldMonitor) return;
 
-    let hiddenSince: number | null = null;
-    let hiddenTimer: number | null = null;
     let blurSince: number | null = null;
 
     const handleVisibility = () => {
       if (document.hidden) {
-        hiddenSince = Date.now();
-        if (hiddenTimer !== null) window.clearTimeout(hiddenTimer);
-        hiddenTimer = window.setTimeout(() => {
-          if (document.hidden && hiddenSince !== null) {
-            const dur = Math.round((Date.now() - hiddenSince) / 100) / 10;
-            emitWithCooldown(
-              {
-                event_type: 'tab_switch',
-                severity: 'medium',
-                title: 'Chuyển sang tab / ứng dụng khác',
-                detail: `Ứng viên đã rời khỏi tab phòng phỏng vấn (${dur.toFixed(1)}s).`,
-                duration_sec: dur,
-              },
-              8000
-            );
-          }
-        }, 5000);
-      } else if (hiddenSince !== null) {
-        if (hiddenTimer !== null) {
-          window.clearTimeout(hiddenTimer);
-          hiddenTimer = null;
-        }
-        const dur = Math.round((Date.now() - hiddenSince) / 100) / 10;
-        hiddenSince = null;
-        if (dur >= 1.5) {
-          emitWithCooldown(
-            {
-              event_type: 'tab_switch',
-              severity: dur >= 8 ? 'high' : 'medium',
-              title: 'Chuyển tab trình duyệt',
-              detail: `Ứng viên rời tab phỏng vấn trong ${dur.toFixed(1)} giây rồi quay lại.`,
-              duration_sec: dur,
-            },
-            8000
-          );
-        }
+        const now = Date.now();
+        // Chống đếm đúp nếu trình duyệt bắn nhiều event gần nhau trong 2 giây
+        if (now - lastTabViolationAtRef.current < 2000) return;
+        lastTabViolationAtRef.current = now;
+
+        const nextCount = tabSwitchCountRef.current + 1;
+        tabSwitchCountRef.current = nextCount;
+        setTabSwitchCount(nextCount);
+
+        const isExceeded = nextCount > maxTabWarnings;
+        const severity: 'medium' | 'high' = nextCount >= maxTabWarnings ? 'high' : 'medium';
+        const title = isExceeded
+          ? `Chuyển tab vượt quá giới hạn (${nextCount}/${maxTabWarnings})`
+          : `Chuyển tab trình duyệt (Cảnh báo ${nextCount}/${maxTabWarnings})`;
+        const detail = isExceeded
+          ? `Ứng viên đã rời tab phỏng vấn lần thứ ${nextCount}, vượt quá ${maxTabWarnings} lần cảnh báo nên hệ thống tự kết thúc phiên.`
+          : `Ứng viên đã rời khỏi tab phòng phỏng vấn (cảnh báo lần ${nextCount}/${maxTabWarnings}).`;
+
+        onEmitRef.current({
+          event_type: 'tab_switch',
+          severity,
+          title,
+          detail,
+          duration_sec: 0,
+        });
+        onTabViolationRef.current?.(nextCount, maxTabWarnings);
+      }
+    };
+
+    const handleFullscreenChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      const fsActive = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+      setIsFullscreen(fsActive);
+      if (fsActive) {
+        hasEnteredFullscreenRef.current = true;
+      } else if (hasEnteredFullscreenRef.current) {
+        emitWithCooldown(
+          {
+            event_type: 'window_blur',
+            severity: 'medium',
+            title: 'Thoát chế độ toàn màn hình (Fullscreen)',
+            detail: 'Ứng viên đã thoát khỏi chế độ toàn màn hình trong lúc phỏng vấn.',
+          },
+          6000
+        );
       }
     };
 
@@ -135,16 +203,19 @@ export function useProctoringMonitor({
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
     window.addEventListener('blur', handleBlur);
     window.addEventListener('focus', handleFocus);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('focus', handleFocus);
-      if (hiddenTimer !== null) window.clearTimeout(hiddenTimer);
     };
-  }, [shouldMonitor, emitWithCooldown]);
+  }, [shouldMonitor, maxTabWarnings, emitWithCooldown]);
 
   // --- LỚP 1B: Theo dõi tắt Camera giữa buổi ---
   useEffect(() => {
@@ -353,6 +424,10 @@ export function useProctoringMonitor({
   return {
     cameraAiStatus,
     faceCount,
+    tabSwitchCount,
+    isFullscreen,
+    enterFullscreen,
+    exitFullscreenSafe,
     reportPasteEvent,
   };
 }

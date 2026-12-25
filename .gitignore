@@ -116,3 +116,10 @@ hf_cache/
 ollama_data/
 caddy_data/
 caddy_config/
+
+# Interview AI: b\u1ea3n ghi m\u00e0n h\u00ecnh/\u00e2m thanh test & cache TTS c\u1ee5c b\u1ed9
+Screencast*.webm
+recordings/
+interview_recordings/
+tts_cache/
+*.tsbuildinfo

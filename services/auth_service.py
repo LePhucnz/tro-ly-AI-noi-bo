@@ -31,6 +31,7 @@ from core.auth_schemas import (
     UserPublic,
 )
 from core.config import get_settings
+from core.db import UnifiedConnection, get_postgres_url, is_integrity_error
 from core.exceptions import BaseRAGException
 
 PBKDF2_ITERATIONS = 310_000
@@ -125,18 +126,25 @@ def _resolve_secret_key(secret_override: Optional[str] = None, db_path: Optional
     resolved_db = Path(db_path or settings.APP_USERS_DB_PATH)
     secret_file = resolved_db.parent / ".auth_secret"
     with _SECRET_LOCK:
-        if secret_file.exists():
-            existing = secret_file.read_text(encoding="utf-8").strip()
-            if existing:
-                return existing
-        secret_file.parent.mkdir(parents=True, exist_ok=True)
-        generated = secrets.token_hex(32)
-        secret_file.write_text(generated, encoding="utf-8")
         try:
-            os.chmod(secret_file, 0o600)
+            if secret_file.exists():
+                existing = secret_file.read_text(encoding="utf-8").strip()
+                if existing:
+                    return existing
+            secret_file.parent.mkdir(parents=True, exist_ok=True)
+            generated = secrets.token_hex(32)
+            secret_file.write_text(generated, encoding="utf-8")
+            try:
+                os.chmod(secret_file, 0o600)
+            except OSError:
+                pass
+            return generated
         except OSError:
-            pass
-        return generated
+            # Fallback cho môi trường serverless read-only (Vercel) khi chưa set AUTH_SECRET_KEY
+            pg_url = get_postgres_url()
+            if pg_url:
+                return hashlib.sha256(f"auth-secret:{pg_url}".encode("utf-8")).hexdigest()
+            return secrets.token_hex(32)
 
 
 def create_access_token(
@@ -218,43 +226,62 @@ class AuthService:
         token_expire_hours: Optional[int] = None,
     ) -> None:
         settings = get_settings()
+        self._pg_url: Optional[str] = get_postgres_url() if db_path is None else None
         self._db_path = str(db_path or settings.APP_USERS_DB_PATH)
         self._secret_override = secret_key
         self._token_expire_hours = (
             token_expire_hours if token_expire_hours is not None else settings.AUTH_TOKEN_EXPIRE_HOURS
         )
-        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+        if not self._pg_url:
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+    def _connect(self) -> UnifiedConnection:
+        return UnifiedConnection(pg_url=self._pg_url, sqlite_path=self._db_path)
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    user_id TEXT PRIMARY KEY,
-                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                    email TEXT UNIQUE COLLATE NOCASE,
-                    full_name TEXT NOT NULL,
-                    department TEXT,
-                    password_hash TEXT NOT NULL,
-                    token_version INTEGER NOT NULL DEFAULT 1,
-                    is_active INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    last_login_at TEXT
-                );
+            if self._pg_url:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        user_id TEXT PRIMARY KEY,
+                        username TEXT NOT NULL,
+                        email TEXT,
+                        full_name TEXT NOT NULL,
+                        department TEXT,
+                        password_hash TEXT NOT NULL,
+                        token_version INTEGER NOT NULL DEFAULT 1,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL,
+                        last_login_at TEXT
+                    );
 
-                CREATE INDEX IF NOT EXISTS idx_users_username ON users (username);
-                CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
-                """
-            )
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username));
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email)) WHERE email IS NOT NULL;
+                    """
+                )
+            else:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        user_id TEXT PRIMARY KEY,
+                        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                        email TEXT UNIQUE COLLATE NOCASE,
+                        full_name TEXT NOT NULL,
+                        department TEXT,
+                        password_hash TEXT NOT NULL,
+                        token_version INTEGER NOT NULL DEFAULT 1,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL,
+                        last_login_at TEXT
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_users_username ON users (username);
+                    CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
+                    """
+                )
 
     def _ttl_seconds(self) -> int:
         return max(60, int(self._token_expire_hours) * 3600)
@@ -298,7 +325,7 @@ class AuthService:
 
         with self._lock, self._connect() as conn:
             dup_user = conn.execute(
-                "SELECT 1 FROM users WHERE username = ? LIMIT 1",
+                "SELECT 1 FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
                 (payload.username,),
             ).fetchone()
             if dup_user is not None:
@@ -306,7 +333,7 @@ class AuthService:
 
             if payload.email:
                 dup_email = conn.execute(
-                    "SELECT 1 FROM users WHERE email = ? LIMIT 1",
+                    "SELECT 1 FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1",
                     (payload.email,),
                 ).fetchone()
                 if dup_email is not None:
@@ -331,8 +358,10 @@ class AuthService:
                         now_iso,
                     ),
                 )
-            except sqlite3.IntegrityError as exc:
-                raise AuthConflictError("Tên đăng nhập hoặc email đã tồn tại.") from exc
+            except Exception as exc:
+                if is_integrity_error(exc):
+                    raise AuthConflictError("Tên đăng nhập hoặc email đã tồn tại.") from exc
+                raise
 
             row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
             assert row is not None
@@ -345,7 +374,7 @@ class AuthService:
             row = conn.execute(
                 """
                 SELECT * FROM users
-                WHERE username = ? OR (email IS NOT NULL AND email = ?)
+                WHERE LOWER(username) = LOWER(?) OR (email IS NOT NULL AND LOWER(email) = LOWER(?))
                 LIMIT 1
                 """,
                 (identifier, identifier.lower()),

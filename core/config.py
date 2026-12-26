@@ -57,6 +57,16 @@ class Settings(_SETTINGS_BASE):
         description="Danh sách domain được phép gọi API qua CORS (phân tách bằng dấu phẩy, mặc định '*' cho dev)",
     )
 
+    # --- Cấu hình PostgreSQL / Neon (Vercel Serverless Persistent Storage) ---
+    DATABASE_URL: Optional[str] = Field(
+        default=None,
+        description="Chuỗi kết nối PostgreSQL (Neon/Vercel). Khi có giá trị, backend tự dùng PostgreSQL + pgvector thay cho SQLite/ChromaDB cục bộ.",
+    )
+    POSTGRES_URL: Optional[str] = Field(
+        default=None,
+        description="Alias chuỗi kết nối PostgreSQL do Vercel Marketplace tự động bơm.",
+    )
+
     # --- Cấu hình ChromaDB (Persistent Storage) ---
     CHROMA_PERSIST_DIR: str = Field(
         default="./data/chroma_db",
@@ -210,6 +220,10 @@ class Settings(_SETTINGS_BASE):
         default=False,
         description="Bật True để bắt buộc Bearer token cho mọi API chat/documents/analytics kể cả gọi trực tiếp",
     )
+
+    def get_database_url(self) -> Optional[str]:
+        raw = (self.DATABASE_URL or self.POSTGRES_URL or os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip()
+        return raw or None
 
     def get_cors_origins(self) -> List[str]:
         raw = (self.CORS_ORIGINS or "").strip()

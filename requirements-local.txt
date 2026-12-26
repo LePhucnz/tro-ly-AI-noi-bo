@@ -1,0 +1,20 @@
+# ==============================================================================
+# Full Local & Docker Compose Requirements
+# Bao gồm toàn bộ Core API + ChromaDB cục bộ + Multilingual Sentence-Transformers + Pytest
+# Cài đặt: pip install -r requirements-local.txt
+# ==============================================================================
+
+-r requirements.txt
+
+# --- Local Vector Store (ChromaDB), LangChain Splitters & Multilingual Embeddings ---
+langchain>=0.2.0
+langchain-core>=0.2.0
+langchain-community>=0.2.0
+langchain-text-splitters>=0.2.0
+langchain-chroma>=0.1.0
+chromadb>=0.4.22
+sentence-transformers>=2.6.0
+
+# --- Automated Testing Suite (104 Test Cases) ---
+pytest>=8.0.0
+pytest-asyncio>=0.23.0

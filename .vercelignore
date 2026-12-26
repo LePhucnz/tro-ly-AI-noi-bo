@@ -1,0 +1,54 @@
+# Non-runtime Directories & Upstream FastAPI Docs/Tests
+pyproject.toml
+uv.lock
+fastapi/
+docs/
+docs_src/
+tests/
+tests_rag/
+scripts/
+
+# Local Virtual Environments, Databases & Caches
+.venv/
+venv/
+data/
+chroma_db/
+hf_cache/
+ollama_data/
+.git/
+.vercel/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Secrets & Local Env Files
+.env
+.env.*
+.env*
+.auth_secret
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3*
+
+# Frontend Local Artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.vercel/
+frontend/.env*
+
+# Docker, Other Cloud Configs & Report Documents
+requirements-local.txt
+requirements-render.txt
+Dockerfile*
+docker-compose*.yml
+Caddyfile
+render.yaml
+railway.json
+*.md
+*.docx
+~$*

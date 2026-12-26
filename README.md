@@ -1,8 +1,8 @@
 # 🤖 Trợ lý AI Nội bộ, Phân tích Dữ liệu & Sàng lọc CV Tuyển dụng (Enterprise AI Assistant, Data Analytics & CV Screener)
 
 Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình **Clean Architecture**, tích hợp 4 phân hệ cốt lõi:
-1. **Hỏi - Đáp Tri thức Nội bộ (RAG Engine)**: Sử dụng **ChromaDB Persistent Storage**, **Multilingual Embedding (Tiếng Việt)**, **Hybrid Search (BM25 + Dense Vector)**, **Neighbor Chunk Expansion (Mở rộng ngữ cảnh liên hoàn theo Điều luật)**, **Document Ingestion Pipeline** chống nạp trùng lặp (SHA-256), bộ nhớ hội thoại (`session_id`), streaming thời gian thực qua **Server-Sent Events (SSE)** và giao diện chat **ReactJS + TypeScript + Tailwind CSS phong cách Google Gemini**.
-2. **Phân tích Dữ liệu Doanh thu / Bảng lương & Biểu đồ Trực quan (Data Analytics Engine)**: Cho phép tải trực tiếp tệp dữ liệu `.xlsx`, `.xls`, `.csv` vào khung chat theo từng phiên (`session_id`), tự động nhận diện tiêu đề gộp 2 tầng, đánh giá công thức Excel không có cache (`=SUM`, `=SUMIF`, `=ROUND`, tham chiếu liên sheet), tính các chỉ số KPI tổng kết, xếp hạng Top N, lọc điều kiện, đính chính cột thiếu và sinh biểu đồ tương tác (**Cột, Đường, Tròn** bằng Recharts) ngay trong câu trả lời qua sự kiện SSE `analytics`.
+1. **Hỏi - Đáp Tri thức Nội bộ (RAG Engine)**: Sử dụng kiến trúc lưu trữ kép (**ChromaDB Persistent Storage** cục bộ hoặc **PostgreSQL + `pgvector`** trên Neon/Vercel), **Multilingual Embedding (Tiếng Việt — HuggingFace / Gemini / OpenAI)**, **Hybrid Search (BM25 + Dense Vector)**, **Neighbor Chunk Expansion (Mở rộng ngữ cảnh liên hoàn theo Điều luật)**, **Document Ingestion Pipeline** chống nạp trùng lặp (SHA-256) hỗ trợ tải tệp lớn phân mảnh qua **Vercel Blob**, bộ nhớ hội thoại (`session_id`), streaming thời gian thực qua **Server-Sent Events (SSE)** và giao diện chat **ReactJS + TypeScript + Tailwind CSS phong cách Google Gemini**.
+2. **Phân tích Dữ liệu Doanh thu / Bảng lương & Biểu đồ Trực quan (Data Analytics Engine)**: Cho phép tải trực tiếp tệp dữ liệu `.xlsx`, `.xls`, `.csv` vào khung chat theo từng phiên (`session_id`), đọc siêu tốc qua `python-calamine` & `openpyxl`, tự động nhận diện tiêu đề gộp 2 tầng, đánh giá công thức Excel không có cache (`=SUM`, `=SUMIF`, `=ROUND`, tham chiếu liên sheet), tính các chỉ số KPI tổng kết, xếp hạng Top N, lọc điều kiện, đính chính cột thiếu và sinh biểu đồ tương tác (**Cột, Đường, Tròn** bằng Recharts) ngay trong câu trả lời qua sự kiện SSE `analytics`.
 3. **Sàng lọc CV Tuyển dụng Thông minh (CV Screening Core & HR Dashboard)**: Tự động trích xuất hồ sơ ứng viên từ đa định dạng (`.pdf`, `.docx`, `.txt`, `.md`), đối chiếu đa tiêu chí có trọng số, **chống ảo giác tuyệt đối (Anti-Hallucination Guard)** bằng cách chỉ công nhận khi có bằng chứng trích xuất trực tiếp từ CV, hỗ trợ sàng lọc theo lô (**Batch Processing**), tự động xếp hạng ứng viên, sinh bản tóm tắt dành cho HR (**Executive Summary**) và gợi ý câu hỏi phỏng vấn có trọng tâm.
 4. **Phỏng vấn Trực tiếp cùng AI (Live AI Interview)**: Phòng họp kiểu Google Meet (LiveKit/WebSocket) với 2 chế độ **AI chủ trì** hoặc **HR + AI Copilot**; AI hiểu ngữ nghĩa câu trả lời bằng LLM (xử lý lạc đề, yêu cầu đọc lại câu hỏi, lời lẽ thiếu nghiêm túc, hỏi đào sâu), giọng đọc tiếng Việt ổn định (Edge TTS + fallback gTTS), chấm điểm live cho HR và **chống gian lận** (toàn màn hình bắt buộc, cảnh báo chuyển tab 2 lần, phát hiện paste, camera AI MediaPipe).
 
@@ -71,8 +71,9 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── __init__.py
 │   ├── analytics_schemas.py             # Schemas: DatasetProfile, KPIMetric, ChartSpec, AnalyticsPayload, AnalyticsExportRequest
 │   ├── auth_schemas.py                  # Schemas: RegisterRequest, LoginRequest, ChangePasswordRequest, UserPublic, AuthResponse
-│   ├── config.py                        # Pydantic Settings đọc biến môi trường từ .env
+│   ├── config.py                        # Pydantic Settings đọc biến môi trường từ .env (Local & Cloud PostgreSQL/Vercel)
 │   ├── cv_schemas.py                    # Schemas: JobCriteria, Profile, CriterionEvaluation, CVScreeningResult
+│   ├── db.py                            # UnifiedConnection trừu tượng hóa SQLite (WAL) cục bộ & PostgreSQL (Neon/psycopg)
 │   ├── exceptions.py                    # Phân cấp Domain Exceptions: RAG, Analytics & CV Screening
 │   └── interview_schemas.py             # Schemas: phòng họp phỏng vấn, transcript, chấm điểm live & báo cáo HR
 │
@@ -87,7 +88,8 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │
 ├── rag/                                 # Vector Store, Retriever & RAG Engine
 │   ├── __init__.py
-│   ├── vector_store.py                  # ChromaDB Persistent Storage & Multilingual Embedding Manager
+│   ├── vector_store.py                  # ChromaDB Persistent Storage & Multi-Provider Embedding Manager (HF/Gemini/OpenAI/Local)
+│   ├── pg_vector_store.py               # Adapter PostgreSQL + pgvector (Neon/Vercel) tương thích 100% giao diện ChromaDB
 │   ├── retriever.py                     # Advanced Retriever (similarity, hybrid, mmr, threshold)
 │   ├── prompts.py                       # Anti-Hallucination Prompt & Professional Synthesis Formatting
 │   └── engine.py                        # CleanRAGCore thực thi BaseRAGCore (LLM Streaming SSE & Sync)
@@ -98,7 +100,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   ├── auth_routes.py                   # Router Xác thực: /auth/register, /login, /me, /change-password, /logout
 │   ├── interview_routes.py              # Router Phỏng vấn AI: tạo phòng, join token, WebSocket live & báo cáo
 │   ├── routes.py                        # Router Hỏi - Đáp: /chat, /chat/stream, /chat/stop, /sessions (PATCH/DELETE)
-│   ├── ingest_routes.py                 # Router Quản lý Tài liệu: /documents/upload, /stats, /reset
+│   ├── ingest_routes.py                 # Router Quản lý Tài liệu: /upload, /upload-chunk, /upload-complete, /stats, /chunks, /reset
 │   ├── cv_routes.py                     # Router Sàng lọc CV: /cv/screen (Batch), /cv/screen-text, /cv/sample-criteria
 │   └── schemas.py                       # Pydantic Schemas xác thực dữ liệu đầu vào/ra
 │
@@ -165,14 +167,21 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 │   └── doanh_thu_mau_2025.csv           # Tệp dữ liệu doanh thu mẫu phục vụ kiểm thử phân tích
 ├── server.py                            # Khởi tạo FastAPI App, CORS, Lifespan & Mount Routers
 ├── main.py                              # Điểm khởi chạy FastAPI Backend (Uvicorn port 8000, reload=True)
-├── Dockerfile.backend                   # Image FastAPI Backend (Python 3.11-slim + PyTorch CPU)
-├── docker-compose.yml                   # Điều phối backend (8000), frontend (5173) & ollama tùy chọn
-├── .dockerignore                        # Loại trừ .env, .venv, data/, node_modules khi build Docker
-├── .env                                 # Biến môi trường đang kích hoạt cục bộ
-├── .env.example                         # Tệp cấu hình mẫu cho dự án
-├── requirements.txt                     # Danh sách thư viện phụ thuộc
+├── Dockerfile.backend                   # Image FastAPI Backend (Python 3.11-slim + tùy chọn PyTorch CPU / Lightweight)
+├── docker-compose.yml                   # Điều phối backend (8000), frontend (5173), livekit (7880) & ollama tùy chọn
+├── docker-compose.prod.yml              # Cấu hình mở rộng chạy Production kèm Caddy Reverse Proxy SSL HTTPS
+├── vercel.json                          # Cấu hình Vercel Services Full-stack (Frontend Vite + Backend FastAPI Python)
+├── render.yaml                          # Blueprint triển khai Docker Backend trên Render (tối ưu Gemini Embedding)
+├── railway.json                         # Cấu hình triển khai Docker Backend trên Railway
+├── .dockerignore                        # Loại trừ .env, .venv, data/, node_modules, tests/ khi build Docker
+├── .vercelignore                        # Loại trừ thư mục test, docs, dữ liệu cục bộ khi đóng gói Vercel Serverless
+├── .env                                 # Biến môi trường đang kích hoạt cục bộ (được loại trừ khỏi Git)
+├── .env.example                         # Tệp cấu hình mẫu cho cả môi trường Local và Cloud (Neon/Vercel)
+├── requirements.txt                     # Core dependencies gọn nhẹ (<250 MB) cho Vercel Serverless + Neon pgvector
+├── requirements-local.txt               # Full dependencies cho Local & Docker (Core + ChromaDB + Sentence-Transformers + Pytest)
+├── requirements-render.txt              # Lightweight dependencies cho Cloud Container 512 MB RAM (ChromaDB, không PyTorch)
 ├── pytest.ini                           # Cấu hình Pytest tự động
-├── .gitignore                           # Cấu hình loại trừ tệp nhạy cảm và tạm thời
+├── .gitignore                           # Cấu hình loại trừ tệp nhạy cảm, CSDL cục bộ và tệp tạm
 └── AI_DEVELOPMENT_GUIDELINES.md         # Quy chuẩn phát triển phần mềm bắt buộc dành cho AI
 ```
 
@@ -188,7 +197,7 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 - **Quản lý Vector Chunks & Chọn Model AI trên Giao diện**: Hỗ trợ xem danh sách tệp/chunks, xóa chunks theo từng tệp hoặc từng chunk cụ thể, và chuyển đổi linh hoạt Model AI từ `.env` (`openai`, `gemini`, `mock`) hoặc **Ollama Local** ngay trên thanh sidebar.
 - **Anti-Hallucination Guardrails**: Ép LLM chỉ trả lời dựa trên tài liệu cung cấp, giữ nguyên số Điều/Khoản/Điểm gốc; từ chối lịch sự nếu không có thông tin; đính kèm trích dẫn nguồn (**Source Citations** kèm `metadata` cấu trúc trong SSE).
 - **Streaming SSE & Chạy ngầm Đa phiên**: Đẩy từng token chữ cái ra client mượt mà qua SSE; tách tác vụ sinh câu trả lời thành `asyncio.Task` độc lập (`ChatStreamManager`) nên khi người dùng chuyển sang lịch sử khác, đổi tab hoặc F5 thì AI vẫn tiếp tục trả lời đến khi hoàn tất và tự lưu vào SQLite (chỉ dừng khi bấm **Dừng** qua `POST /api/v1/chat/stop`).
-- **Đăng ký / Đăng nhập & Cô lập Dữ liệu theo Người dùng**: Xác thực JWT HS256 + băm mật khẩu PBKDF2-HMAC-SHA256 (stdlib), lưu tài khoản & lịch sử hội thoại bền vững trong SQLite (`./data/app_users.db`), mỗi tài khoản sở hữu **ChromaDB collection riêng** (`kb_user_<user_id>`, dùng chung client/embedding để tiết kiệm RAM) và dataset phân tích riêng. Giao diện bắt buộc đăng nhập nhưng vẫn giữ link mời phỏng vấn ứng viên (`/join/{room_id}`) công khai.
+- **Đăng ký / Đăng nhập, Cô lập Dữ liệu & Kiến trúc Lưu trữ Kép (Local ↔ Cloud)**: Xác thực JWT HS256 + băm mật khẩu PBKDF2-HMAC-SHA256 (stdlib). Khi chạy Local/Docker, hệ thống tự động lưu tài khoản, lịch sử hội thoại, phòng phỏng vấn trong **SQLite WAL** (`./data/*.db`) và mỗi tài khoản sở hữu **ChromaDB collection riêng** (`kb_user_<user_id>`). Khi cấu hình `DATABASE_URL` / `POSTGRES_URL`, lớp `UnifiedConnection` (`core/db.py`) và `PostgresVectorCollection` (`rag/pg_vector_store.py`) tự động chuyển toàn bộ sang **PostgreSQL + `pgvector` (Neon/Vercel)** mà không cần sửa đổi logic nghiệp vụ; đồng thời hỗ trợ tải tệp tài liệu lớn phân mảnh (`<= 3 MB/chunk`) qua **Vercel Blob** (`BLOB_READ_WRITE_TOKEN`). Giao diện bắt buộc đăng nhập nhưng vẫn giữ link mời phỏng vấn ứng viên (`/join/{room_id}`) công khai.
 
 ### 2. Phân hệ Phân tích Dữ liệu Doanh thu, Bảng lương & Biểu đồ Trực quan (Data Analytics Core)
 - **Tải tệp trực tiếp trong khung chat**: Hỗ trợ tải tệp `.xlsx`, `.xls`, `.csv` gắn theo `session_id` (lưu tách biệt theo phiên trong `SessionDatasetStore`) và gợi ý sẵn các câu hỏi phân tích phù hợp với dữ liệu thực tế.
@@ -238,8 +247,13 @@ Hệ thống Trí tuệ Nhân tạo Doanh nghiệp toàn diện theo mô hình *
 python3 -m venv .venv
 source .venv/bin/activate
 
-# Cài đặt toàn bộ dependencies Backend
-pip install -r requirements.txt
+# Cài đặt đầy đủ dependencies cho Local Dev (Core API + ChromaDB + Sentence-Transformers + Pytest)
+pip install -r requirements-local.txt
+
+# Lưu ý: Dự án phân tách 3 tệp requirements tối ưu cho từng hạ tầng:
+# - requirements-local.txt  : Chạy Local / Docker đầy đủ (ChromaDB + HuggingFace MiniLM + Pytest)
+# - requirements.txt        : Bản gọn nhẹ (<250 MB) cho Vercel Serverless + Neon PostgreSQL (pgvector)
+# - requirements-render.txt : Bản nhẹ không PyTorch cho Cloud Container 512 MB RAM (Render Free/Starter)
 
 # Thiết lập file môi trường (nếu chưa có)
 cp .env.example .env
@@ -315,7 +329,16 @@ APP_DOMAIN=hr.company.com INTERVIEW_PUBLIC_BASE_URL=https://hr.company.com \
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-### 5. Chạy Toàn bộ Bộ Kiểm thử Tự động (104 Test Cases)
+### 5. Triển khai Cloud (Vercel + Neon `pgvector` hoặc Render / Railway)
+
+- **Triển khai Full-stack trên Vercel Services (`vercel.json`)**:
+  - Tệp `vercel.json` đã cấu hình sẵn 2 service (`frontend` Vite SPA và `backend` FastAPI `server:app` với `maxDuration: 300s`).
+  - Kết nối **Neon Postgres** (bật extension `pgvector`, cung cấp `DATABASE_URL` / `POSTGRES_URL`) và **Vercel Blob** (`BLOB_READ_WRITE_TOKEN`) để lưu trữ bền vững và hỗ trợ upload tài liệu lớn vượt ngưỡng 4.5 MB payload của Serverless.
+  - Cấu hình `EMBEDDING_PROVIDER=gemini` (kèm `EMBEDDING_MODEL_NAME=gemini-embedding-001` và `GOOGLE_API_KEY`) hoặc `openai`.
+- **Triển khai Container trên Render (`render.yaml`) / Railway (`railway.json`)**:
+  - Dùng trực tiếp `Dockerfile.backend` (với host 512 MB RAM có thể truyền build-arg `INSTALL_TORCH=false REQUIREMENTS_FILE=requirements-render.txt` và đặt `EMBEDDING_PROVIDER=gemini`).
+
+### 6. Chạy Toàn bộ Bộ Kiểm thử Tự động (104 Test Cases)
 
 ```bash
 pytest -c pytest.ini tests_rag/ -v
@@ -472,10 +495,12 @@ Tất cả các tham số có thể điều chỉnh linh hoạt trong tệp `.en
 
 | Biến Môi trường | Giá trị Mặc định | Ý nghĩa |
 | :--- | :--- | :--- |
-| `CHROMA_PERSIST_DIR` | `./data/chroma_db` | Thư mục lưu trữ dữ liệu ChromaDB |
+| `DATABASE_URL` / `POSTGRES_URL` | *(Trống — dùng SQLite & ChromaDB)* | Chuỗi kết nối PostgreSQL (Neon/Vercel); khi có giá trị sẽ tự chuyển toàn bộ CSDL & Vector Store sang Postgres + `pgvector` |
+| `BLOB_READ_WRITE_TOKEN` | *(Trống)* | Token Vercel Blob phục vụ upload tài liệu lớn theo từng chunk (`<= 3 MB`) trên Vercel Serverless |
+| `CHROMA_PERSIST_DIR` | `./data/chroma_db` | Thư mục lưu trữ dữ liệu ChromaDB cục bộ (khi không dùng `DATABASE_URL`) |
 | `CHROMA_COLLECTION_NAME` | `internal_knowledge_base` | Tên collection vector mặc định |
-| `EMBEDDING_PROVIDER` | `huggingface` | Nhà cung cấp embedding (`huggingface` hoặc `openai`) |
-| `EMBEDDING_MODEL_NAME` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Mô hình vector đa ngữ hỗ trợ tối ưu tiếng Việt |
+| `EMBEDDING_PROVIDER` | `huggingface` | Nhà cung cấp embedding (`huggingface`, `gemini`, `openai`, hoặc `local`) |
+| `EMBEDDING_MODEL_NAME` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Mô hình vector (VD: `gemini-embedding-001` khi dùng `gemini`) |
 | `CHUNK_SIZE` | `1000` | Số ký tự tối đa của một đoạn văn bản |
 | `CHUNK_OVERLAP` | `200` | Số ký tự gối đầu giữa 2 đoạn văn bản liền kề |
 | `DEFAULT_RETRIEVER_STRATEGY` | `similarity` | Chiến lược mặc định (`similarity`, `hybrid`, `mmr`, `similarity_score_threshold`) |

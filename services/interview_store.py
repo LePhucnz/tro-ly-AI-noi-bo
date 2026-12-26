@@ -16,6 +16,7 @@ from typing import Dict, List, Literal, Optional
 
 from core.config import get_settings
 from core.cv_schemas import JobCriteria
+from core.db import UnifiedConnection, get_postgres_url
 from core.exceptions import InterviewAccessDeniedError, InterviewRoomNotFoundError
 from core.interview_schemas import (
     InterviewCreateRequest,
@@ -44,18 +45,18 @@ class InterviewStore:
     """Kho lưu trữ SQLite cho phòng phỏng vấn trực tiếp và lịch sử đánh giá."""
 
     def __init__(self, db_path: Optional[str] = None) -> None:
-        resolved_path = db_path or get_settings().INTERVIEW_DB_PATH
+        settings = get_settings()
+        use_default = db_path is None or str(db_path) == str(settings.INTERVIEW_DB_PATH)
+        self._pg_url: Optional[str] = get_postgres_url() if use_default else None
+        resolved_path = db_path or settings.INTERVIEW_DB_PATH
         self._db_path = str(resolved_path)
-        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+        if not self._pg_url:
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+    def _connect(self) -> UnifiedConnection:
+        return UnifiedConnection(pg_url=self._pg_url, sqlite_path=self._db_path)
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
@@ -206,11 +207,11 @@ class InterviewStore:
             if row is None:
                 raise InterviewRoomNotFoundError(room_id)
             t_rows = conn.execute(
-                "SELECT * FROM interview_transcripts WHERE room_id = ? ORDER BY rowid ASC",
+                "SELECT * FROM interview_transcripts WHERE room_id = ? ORDER BY created_at ASC, id ASC",
                 (room_id,),
             ).fetchall()
             p_rows = conn.execute(
-                "SELECT * FROM interview_proctoring_events WHERE room_id = ? ORDER BY rowid ASC",
+                "SELECT * FROM interview_proctoring_events WHERE room_id = ? ORDER BY created_at ASC, id ASC",
                 (room_id,),
             ).fetchall()
 
@@ -315,7 +316,7 @@ class InterviewStore:
         """Liệt kê tất cả phòng phỏng vấn mới nhất trước."""
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM interview_rooms ORDER BY created_at DESC, rowid DESC"
+                "SELECT * FROM interview_rooms ORDER BY created_at DESC, room_id DESC"
             ).fetchall()
 
         summaries: List[InterviewRoomSummary] = []
@@ -423,7 +424,7 @@ class InterviewStore:
 
             if timestamp_sec is None:
                 last_row = conn.execute(
-                    "SELECT timestamp_sec FROM interview_transcripts WHERE room_id = ? ORDER BY rowid DESC LIMIT 1",
+                    "SELECT timestamp_sec FROM interview_transcripts WHERE room_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
                     (room_id,),
                 ).fetchone()
                 computed_sec = (float(last_row["timestamp_sec"]) + 8.0) if last_row else 0.0

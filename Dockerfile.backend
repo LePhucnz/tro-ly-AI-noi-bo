@@ -1,7 +1,9 @@
-# Dockerfile cho FastAPI RAG, Data Analytics & CV Screening Backend
+# Dockerfile cho FastAPI RAG, Data Analytics, CV Screening & Live AI Interview Backend
 FROM python:3.11-slim
 
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+ARG INSTALL_TORCH=true
+ARG REQUIREMENTS_FILE=requirements-local.txt
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -12,20 +14,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Thu vien he thong toi thieu cho healthcheck & runtime CPU
+# Thư viện hệ thống tối thiểu cho healthcheck & runtime CPU
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt ./
+COPY requirements.txt requirements-local.txt requirements-render.txt ./
 
-# Cai dat PyTorch CPU truoc de giam kich thuoc image, sau do cai dependencies du an
+# Cài đặt PyTorch CPU (mặc định cho Local/Docker; có thể tắt qua INSTALL_TORCH=false trên host ít RAM)
 RUN pip install --upgrade pip \
-    && pip install --index-url ${TORCH_INDEX_URL} torch \
-    && pip install -r requirements.txt
+    && if [ "$INSTALL_TORCH" = "true" ]; then pip install --index-url ${TORCH_INDEX_URL} torch; fi \
+    && pip install -r ${REQUIREMENTS_FILE}
 
-# Chi copy ma nguon backend can thiet cho runtime
+# Chỉ copy mã nguồn backend cần thiết cho runtime
 COPY server.py main.py ./
 COPY core ./core
 COPY api ./api
@@ -41,5 +43,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=5 \
     CMD sh -c 'curl -fsS http://localhost:${PORT:-8000}/api/v1/health || exit 1'
 
-# Giu --workers 1 vi MemoryManager va SessionDatasetStore luu trang thai theo RAM tien trinh
+# Giữ --workers 1 vì ChatStreamManager và SessionDatasetStore quản lý trạng thái theo tiến trình
 CMD ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]

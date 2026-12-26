@@ -820,18 +820,321 @@ class _ParserState:
         return None
 
 
+def _repair_ooxml_workbook_bytes(file_bytes: bytes) -> Optional[bytes]:
+    """
+    Tự động sửa [Content_Types].xml trong bộ nhớ cho các tệp .xlsx xuất từ 1Office, WPS,
+    Google Sheets hoặc Strict OOXML bị openpyxl báo 'File contains no valid workbook part'.
+    """
+    import zipfile
+
+    try:
+        src_buf = io.BytesIO(file_bytes)
+        if not zipfile.is_zipfile(src_buf):
+            return None
+        src_buf.seek(0)
+        with zipfile.ZipFile(src_buf, "r") as zin:
+            names = zin.namelist()
+            wb_entry = next(
+                (n for n in names if n.lower().endswith("workbook.xml") and "rels" not in n.lower()),
+                None,
+            )
+            if not wb_entry:
+                return None
+
+            ct_entry = next((n for n in names if n.lower() == "[content_types].xml"), None)
+            if not ct_entry:
+                return None
+
+            ct_xml = zin.read(ct_entry).decode("utf-8", errors="ignore")
+            wb_part = "/" + wb_entry.lstrip("/")
+            std_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+
+            # Chuẩn hóa PartName/ContentType cho workbook part trong [Content_Types].xml
+            if std_type in ct_xml and wb_part in ct_xml:
+                return None
+
+            # Thay thế các biến thể ContentType không chuẩn hoặc chèn Override mới trước </Types>
+            repaired_xml = re.sub(
+                r'ContentType="application/vnd\.ms-excel\.sheet\.macroEnabled\.main\+xml"',
+                f'ContentType="{std_type}"',
+                ct_xml,
+                flags=re.IGNORECASE,
+            )
+            repaired_xml = re.sub(
+                r'ContentType="application/vnd\.openxmlformats-officedocument\.spreadsheetml\.template\.main\+xml"',
+                f'ContentType="{std_type}"',
+                repaired_xml,
+                flags=re.IGNORECASE,
+            )
+            if std_type not in repaired_xml:
+                override_tag = f'<Override PartName="{wb_part}" ContentType="{std_type}"/>'
+                repaired_xml = repaired_xml.replace("</Types>", f"{override_tag}</Types>", 1)
+
+            out_buf = io.BytesIO()
+            with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    if item.filename == ct_entry:
+                        zout.writestr(item, repaired_xml.encode("utf-8"))
+                    else:
+                        zout.writestr(item, zin.read(item.filename))
+            return out_buf.getvalue()
+    except Exception:
+        return None
+
+
+def _load_excel_via_calamine(
+    file_bytes: bytes,
+) -> Tuple[Dict[str, pd.DataFrame], List[str], int, Dict[str, Dict[str, Any]]]:
+    """Fallback đọc trực tiếp bằng python_calamine (hỗ trợ .xlsx, .xlsm, .xlsb, .xls, .ods, Strict OOXML, WPS, 1Office)."""
+    from python_calamine import CalamineWorkbook
+
+    wb = CalamineWorkbook.from_filelike(io.BytesIO(file_bytes))
+    sheet_dfs: Dict[str, pd.DataFrame] = {}
+    sheet_meta: Dict[str, Dict[str, Any]] = {}
+    sheet_names: List[str] = list(wb.sheet_names)
+    for s_name in sheet_names:
+        rows = wb.get_sheet_by_name(s_name).to_python()
+        sheet_dfs[s_name] = pd.DataFrame(rows, dtype=object) if rows else pd.DataFrame()
+        sheet_meta[s_name] = {"merged_ranges": [], "sum_formula_rows": set()}
+    return sheet_dfs, sheet_names, 0, sheet_meta
+
+
+def _load_excel_via_raw_ooxml_zip(
+    file_bytes: bytes,
+) -> Tuple[Dict[str, pd.DataFrame], List[str], int, Dict[str, Dict[str, Any]]]:
+    """Fallback đọc thẳng sharedStrings.xml + worksheets/sheet*.xml từ file zip .xlsx khi workbook.xml bị lỗi/thiếu."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    buf = io.BytesIO(file_bytes)
+    if not zipfile.is_zipfile(buf):
+        raise ValueError("Not a zip archive")
+    buf.seek(0)
+
+    with zipfile.ZipFile(buf, "r") as zf:
+        names = zf.namelist()
+        # Đọc sharedStrings nếu có
+        shared_strings: List[str] = []
+        ss_entry = next((n for n in names if n.lower().endswith("sharedstrings.xml")), None)
+        if ss_entry:
+            ss_root = ET.fromstring(zf.read(ss_entry))
+            for si in ss_root.iter():
+                if si.tag.endswith("}si") or si.tag == "si":
+                    parts = [t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"]
+                    shared_strings.append("".join(parts))
+
+        sheet_entries = sorted(
+            [n for n in names if re.search(r"worksheets/sheet\d+\.xml$", n, re.IGNORECASE)],
+            key=lambda s: int(re.search(r"(\d+)\.xml$", s).group(1)),  # type: ignore[union-attr]
+        )
+        if not sheet_entries:
+            raise ValueError("No worksheet XML entries found in zip")
+
+        sheet_dfs: Dict[str, pd.DataFrame] = {}
+        sheet_meta: Dict[str, Dict[str, Any]] = {}
+        sheet_names: List[str] = []
+
+        for idx, s_entry in enumerate(sheet_entries, start=1):
+            s_name = f"Sheet{idx}"
+            root = ET.fromstring(zf.read(s_entry))
+            rows_map: Dict[int, Dict[int, Any]] = {}
+            max_r = 0
+            max_c = 0
+            for elem in root.iter():
+                if not (elem.tag.endswith("}c") or elem.tag == "c"):
+                    continue
+                ref = elem.attrib.get("r", "")
+                m = re.match(r"^([A-Za-z]+)(\d+)$", ref)
+                if not m:
+                    continue
+                c_idx = _col_letters_to_index(m.group(1))
+                r_idx = int(m.group(2))
+                max_r = max(max_r, r_idx)
+                max_c = max(max_c, c_idx)
+
+                c_type = elem.attrib.get("t", "")
+                val: Any = None
+                if c_type == "inlineStr":
+                    val = "".join(t.text or "" for t in elem.iter() if t.tag.endswith("}t") or t.tag == "t")
+                else:
+                    v_el = next((ch for ch in elem if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                    if v_el is not None and v_el.text is not None:
+                        raw_v = v_el.text
+                        if c_type == "s":
+                            si_i = int(raw_v)
+                            val = shared_strings[si_i] if 0 <= si_i < len(shared_strings) else raw_v
+                        elif c_type in ("str", "e"):
+                            val = raw_v
+                        elif c_type == "b":
+                            val = raw_v == "1"
+                        else:
+                            try:
+                                num = float(raw_v)
+                                val = int(num) if num.is_integer() else num
+                            except ValueError:
+                                val = raw_v
+                rows_map.setdefault(r_idx, {})[c_idx] = val
+
+            grid: List[List[Any]] = []
+            for r in range(1, max_r + 1):
+                rdict = rows_map.get(r, {})
+                grid.append([rdict.get(c) for c in range(1, max_c + 1)])
+
+            sheet_names.append(s_name)
+            sheet_dfs[s_name] = pd.DataFrame(grid, dtype=object) if grid else pd.DataFrame()
+            sheet_meta[s_name] = {"merged_ranges": [], "sum_formula_rows": set()}
+
+        return sheet_dfs, sheet_names, 0, sheet_meta
+
+
+def _load_excel_via_html_or_xml(
+    file_bytes: bytes,
+) -> Tuple[Dict[str, pd.DataFrame], List[str], int, Dict[str, Dict[str, Any]]]:
+    """Fallback đọc tệp HTML <table> hoặc SpreadsheetML 2003 XML lưu dưới đuôi .xlsx/.xls (phổ biến từ 1Office/MISA)."""
+    from html.parser import HTMLParser
+    import xml.etree.ElementTree as ET
+
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "cp1258", "latin-1"):
+        try:
+            text = file_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not text:
+        raise ValueError("Unable to decode text/html/xml")
+
+    lower_head = text[:2048].lower()
+
+    # 1. HTML table export
+    if "<table" in lower_head or "<html" in lower_head or "<tr" in lower_head:
+        class _TableParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.tables: List[List[List[str]]] = []
+                self._cur_table: Optional[List[List[str]]] = None
+                self._cur_row: Optional[List[str]] = None
+                self._cur_cell: Optional[List[str]] = None
+
+            def handle_starttag(self, tag: str, attrs: Any) -> None:
+                t = tag.lower()
+                if t == "table":
+                    self._cur_table = []
+                elif t == "tr" and self._cur_table is not None:
+                    self._cur_row = []
+                elif t in ("td", "th") and self._cur_row is not None:
+                    self._cur_cell = []
+
+            def handle_data(self, data: str) -> None:
+                if self._cur_cell is not None:
+                    self._cur_cell.append(data)
+
+            def handle_endtag(self, tag: str) -> None:
+                t = tag.lower()
+                if t in ("td", "th") and self._cur_cell is not None and self._cur_row is not None:
+                    self._cur_row.append("".join(self._cur_cell).strip())
+                    self._cur_cell = None
+                elif t == "tr" and self._cur_row is not None and self._cur_table is not None:
+                    if any(c != "" for c in self._cur_row):
+                        self._cur_table.append(self._cur_row)
+                    self._cur_row = None
+                elif t == "table" and self._cur_table is not None:
+                    if self._cur_table:
+                        self.tables.append(self._cur_table)
+                    self._cur_table = None
+
+        parser = _TableParser()
+        parser.feed(text)
+        if parser.tables:
+            sheet_dfs: Dict[str, pd.DataFrame] = {}
+            sheet_meta: Dict[str, Dict[str, Any]] = {}
+            sheet_names: List[str] = []
+            for idx, tbl in enumerate(parser.tables, start=1):
+                s_name = f"Sheet{idx}"
+                max_cols = max(len(r) for r in tbl)
+                padded = [r + [None] * (max_cols - len(r)) for r in tbl]
+                sheet_names.append(s_name)
+                sheet_dfs[s_name] = pd.DataFrame(padded, dtype=object)
+                sheet_meta[s_name] = {"merged_ranges": [], "sum_formula_rows": set()}
+            return sheet_dfs, sheet_names, 0, sheet_meta
+
+    # 2. SpreadsheetML 2003 XML (<Workbook><Worksheet><Table><Row><Cell><Data>)
+    if "<workbook" in lower_head and "<worksheet" in lower_head:
+        root = ET.fromstring(text.encode("utf-8"))
+        sheet_dfs = {}
+        sheet_meta = {}
+        sheet_names = []
+        ws_idx = 0
+        for ws in root.iter():
+            if not (ws.tag.endswith("}Worksheet") or ws.tag == "Worksheet"):
+                continue
+            ws_idx += 1
+            s_name = next((v for k, v in ws.attrib.items() if k.endswith("Name")), f"Sheet{ws_idx}")
+            rows: List[List[Any]] = []
+            for row_el in ws.iter():
+                if not (row_el.tag.endswith("}Row") or row_el.tag == "Row"):
+                    continue
+                row_vals: List[Any] = []
+                for cell_el in row_el:
+                    if not (cell_el.tag.endswith("}Cell") or cell_el.tag == "Cell"):
+                        continue
+                    data_el = next((ch for ch in cell_el if ch.tag.endswith("}Data") or ch.tag == "Data"), None)
+                    row_vals.append(data_el.text if data_el is not None else None)
+                if any(v is not None for v in row_vals):
+                    rows.append(row_vals)
+            sheet_names.append(s_name)
+            sheet_dfs[s_name] = pd.DataFrame(rows, dtype=object) if rows else pd.DataFrame()
+            sheet_meta[s_name] = {"merged_ranges": [], "sum_formula_rows": set()}
+        if sheet_names:
+            return sheet_dfs, sheet_names, 0, sheet_meta
+
+    raise ValueError("Not HTML or SpreadsheetML")
+
+
 def load_excel_sheets_with_metadata(
     file_bytes: bytes,
 ) -> Tuple[Dict[str, pd.DataFrame], List[str], int, Dict[str, Dict[str, Any]]]:
     """
-    Đọc tất cả các sheet trong tệp Excel (.xlsx), tự động tính lại các ô công thức chưa cache
+    Đọc tất cả các sheet trong tệp Excel (.xlsx/.xls), tự động tính lại các ô công thức chưa cache
     và trích xuất metadata cấu trúc (merged_ranges, sum_formula_rows) phục vụ gộp header 2 tầng
     và phát hiện dòng tổng bộ phận.
+    Tự động sửa [Content_Types].xml hoặc fallback sang calamine / raw OOXML / HTML-XML khi gặp tệp xuất từ 1Office/WPS.
 
     Trả về: (sheet_dfs, sheet_names, evaluated_formula_cells, sheet_meta)
     """
-    wb_val = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
-    wb_form = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=False)
+    target_bytes = file_bytes
+    try:
+        wb_val = openpyxl.load_workbook(io.BytesIO(target_bytes), data_only=True)
+        wb_form = openpyxl.load_workbook(io.BytesIO(target_bytes), data_only=False)
+    except Exception as first_exc:
+        fallback_errors: List[str] = [f"openpyxl: {first_exc}"]
+        repaired = _repair_ooxml_workbook_bytes(file_bytes)
+        if repaired is not None:
+            try:
+                wb_val = openpyxl.load_workbook(io.BytesIO(repaired), data_only=True)
+                wb_form = openpyxl.load_workbook(io.BytesIO(repaired), data_only=False)
+            except Exception as rep_exc:
+                fallback_errors.append(f"repaired_openpyxl: {rep_exc}")
+                wb_val = None  # type: ignore[assignment]
+                wb_form = None  # type: ignore[assignment]
+        else:
+            wb_val = None  # type: ignore[assignment]
+            wb_form = None  # type: ignore[assignment]
+
+        if wb_val is None or wb_form is None:
+            for name, fn in (
+                ("calamine", _load_excel_via_calamine),
+                ("raw_ooxml", _load_excel_via_raw_ooxml_zip),
+                ("html_xml", _load_excel_via_html_or_xml),
+            ):
+                try:
+                    res = fn(file_bytes)
+                    logger.info("Đã đọc tệp Excel thành công qua fallback '%s' (%d sheets).", name, len(res[1]))
+                    return res
+                except Exception as fb_exc:
+                    fallback_errors.append(f"{name}: {fb_exc}")
+            logger.warning("Tất cả fallback đọc Excel đều thất bại: %s | magic=%s", " ; ".join(fallback_errors), file_bytes[:16].hex())
+            raise RuntimeError(f"{first_exc} (fallbacks: {'; '.join(fallback_errors[1:])})") from first_exc
 
     evaluator = _ExcelFormulaEvaluator(wb_val=wb_val, wb_form=wb_form)
     sheet_dfs: Dict[str, pd.DataFrame] = {}

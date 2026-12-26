@@ -10,15 +10,33 @@ import logging
 import math
 import re
 import threading
+import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from core.config import get_settings
+from core.db import get_postgres_url, has_psycopg
 from core.exceptions import VectorStoreConnectionError, VectorStoreError
 from documents.hasher import DocumentHasher
 from documents.loader_factory import Document
 
 logger = logging.getLogger("chroma_vector_store")
+
+_VI_STOPWORDS: Set[str] = {
+    "va", "cua", "la", "cac", "trong", "cho", "voi", "duoc", "theo", "tai",
+    "ve", "nay", "co", "khong", "den", "tu", "mot", "nhung", "khi", "neu",
+    "thi", "ma", "de", "nhu", "hoac", "da", "se", "dang", "do", "bi", "boi",
+    "tren", "duoi", "sau", "truoc", "giua", "bang", "cac", "nhieu", "it",
+    "cung", "chi", "nhung", "the", "nao", "bao", "nhieu", "ai", "gi",
+}
+_TOKEN_RE = re.compile(r"[0-9a-zA-ZÀ-ỹđĐ%]+", re.UNICODE)
+
+
+def _strip_accents(text: str) -> str:
+    s = text.replace("đ", "d").replace("Đ", "D")
+    nfd = unicodedata.normalize("NFD", s)
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
 
 
 # ============================================================================
@@ -27,29 +45,72 @@ logger = logging.getLogger("chroma_vector_store")
 
 class DeterministicHashEmbeddings:
     """
-    Embedding Provider nội bộ dự phòng (Deterministic Offline Embeddings).
-    Tạo vector biểu diễn 384 chiều chuẩn hóa (L2-norm) dựa trên n-gram hashing.
-    Đảm bảo hệ thống và các bài kiểm thử tự động luôn chạy mượt mà ngay cả khi
-    chưa cài đặt mô hình HuggingFace nặng ký hoặc khi chạy offline trong sandbox.
+    Embedding Provider nội bộ không dùng AI API (Offline Vietnamese-aware Feature Hashing).
+    Kết hợp:
+    - Word unigrams + bigrams + trigrams (tối ưu cho từ ghép tiếng Việt như "hội đồng quản trị", "cổ đông").
+    - Chuẩn hóa tiếng Việt không dấu (khớp tốt cả khi người dùng gõ không dấu).
+    - Character 4-grams chống lỗi chính tả / lỗi OCR nhẹ.
+    - Trọng số sublinear TF (1 + log(tf)) và giảm trọng số stopwords tiếng Việt.
+    - Vector 768 chiều chuẩn hóa L2-norm, tương thích hoàn toàn với Neon pgvector & ChromaDB.
     """
 
-    DIMENSION = 384
+    DIMENSION = 768
 
-    def __init__(self, dimension: int = 384) -> None:
+    def __init__(self, dimension: int = 768) -> None:
         self.dimension = dimension
+
+    def _add_feature(self, vector: List[float], feature: str, weight: float) -> None:
+        digest = DocumentHasher.compute_sha256(feature)
+        h1 = int(digest[:8], 16)
+        h2 = int(digest[8:16], 16)
+        idx = h1 % self.dimension
+        sign = 1.0 if (h2 & 1) == 0 else -1.0
+        vector[idx] += sign * weight
 
     def _embed_text(self, text: str) -> List[float]:
         vector = [0.0] * self.dimension
         if not text:
             return vector
 
-        # Băm từ và các n-gram để tạo vector đặc trưng ngữ nghĩa
-        words = text.lower().split()
-        for word in words:
-            h = int(DocumentHasher.compute_sha256(word)[:8], 16)
-            idx = h % self.dimension
-            sign = 1.0 if (h & 1) == 0 else -1.0
-            vector[idx] += sign
+        raw_tokens = _TOKEN_RE.findall(text.lower())
+        if not raw_tokens:
+            return vector
+
+        ascii_tokens = [_strip_accents(t) for t in raw_tokens]
+        features: Counter[Tuple[str, float]] = Counter()
+
+        # 1. Unigrams (có dấu + không dấu, giảm trọng số stopwords)
+        for tok, atok in zip(raw_tokens, ascii_tokens):
+            sw_scale = 0.25 if atok in _VI_STOPWORDS else 1.0
+            features[(f"u:{tok}", 1.0 * sw_scale)] += 1
+            if atok != tok:
+                features[(f"au:{atok}", 0.65 * sw_scale)] += 1
+            # Character 4-grams cho token dài (>= 5 ký tự) để chịu lỗi OCR/chính tả
+            if len(atok) >= 5 and sw_scale > 0.5:
+                for ci in range(len(atok) - 3):
+                    features[(f"c4:{atok[ci:ci + 4]}", 0.25)] += 1
+
+        # 2. Bigrams (rất quan trọng với từ ghép tiếng Việt)
+        for i in range(len(raw_tokens) - 1):
+            t1, t2 = raw_tokens[i], raw_tokens[i + 1]
+            a1, a2 = ascii_tokens[i], ascii_tokens[i + 1]
+            if a1 in _VI_STOPWORDS and a2 in _VI_STOPWORDS:
+                continue
+            features[(f"b:{t1}_{t2}", 1.6)] += 1
+            if (a1 != t1) or (a2 != t2):
+                features[(f"ab:{a1}_{a2}", 0.95)] += 1
+
+        # 3. Trigrams (bắt cụm thuật ngữ 3 tiếng như "hội đồng quản", "ban kiểm soát")
+        for i in range(len(raw_tokens) - 2):
+            a1, a2, a3 = ascii_tokens[i], ascii_tokens[i + 1], ascii_tokens[i + 2]
+            if a1 in _VI_STOPWORDS and a2 in _VI_STOPWORDS and a3 in _VI_STOPWORDS:
+                continue
+            features[(f"t:{raw_tokens[i]}_{raw_tokens[i + 1]}_{raw_tokens[i + 2]}", 1.2)] += 1
+
+        # Cộng dồn với sublinear TF: weight * (1 + log(count))
+        for (feat_key, base_w), cnt in features.items():
+            w = base_w * (1.0 + math.log(cnt))
+            self._add_feature(vector, feat_key, w)
 
         # Chuẩn hóa L2 norm (Vector độ dài đơn vị)
         norm = math.sqrt(sum(v * v for v in vector))
@@ -98,31 +159,61 @@ class GeminiAPIEmbeddings:
 
     def _post_with_fallback(self, action: str, payload_builder: Callable[[str], Dict[str, Any]]) -> Dict[str, Any]:
         import httpx
+        import time
 
         models_to_try = [self.model_name]
         if self.model_name == self.DEFAULT_MODEL:
             models_to_try.append(self.FALLBACK_MODEL)
 
+        retry_delays = [2.0, 5.0, 12.0, 20.0]
         last_exc: Optional[Exception] = None
+        headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+
         with httpx.Client(timeout=self.timeout) as client:
             for idx, model in enumerate(models_to_try):
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:{action}"
-                resp = client.post(url, params={"key": self.api_key}, json=payload_builder(model))
-                if resp.status_code == 404 and idx + 1 < len(models_to_try):
-                    logger.warning(
-                        "Gemini embedding model '%s' trả 404, thử fallback '%s'.",
-                        model,
-                        models_to_try[idx + 1],
-                    )
-                    continue
-                try:
-                    resp.raise_for_status()
-                except Exception as exc:
-                    last_exc = exc
-                    raise
-                if model != self.model_name:
-                    self.model_name = model
-                return resp.json()
+                payload = payload_builder(model)
+
+                for attempt in range(len(retry_delays) + 1):
+                    resp = client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 404 and idx + 1 < len(models_to_try):
+                        logger.warning(
+                            "Gemini embedding model '%s' trả 404, thử fallback '%s'.",
+                            model,
+                            models_to_try[idx + 1],
+                        )
+                        break
+
+                    if resp.status_code in (429, 503) and attempt < len(retry_delays):
+                        retry_after = resp.headers.get("Retry-After")
+                        try:
+                            wait_s = float(retry_after) if retry_after else retry_delays[attempt]
+                        except ValueError:
+                            wait_s = retry_delays[attempt]
+                        wait_s = min(max(wait_s, 1.0), 30.0)
+                        logger.warning(
+                            "Gemini Embeddings trả HTTP %d (lần %d/%d), chờ %.1fs rồi thử lại...",
+                            resp.status_code,
+                            attempt + 1,
+                            len(retry_delays),
+                            wait_s,
+                        )
+                        time.sleep(wait_s)
+                        continue
+
+                    try:
+                        resp.raise_for_status()
+                    except Exception as exc:
+                        last_exc = exc
+                        if resp.status_code == 429:
+                            raise RuntimeError(
+                                "Gemini Embeddings API đang bị giới hạn tần suất (429 Too Many Requests). "
+                                "Vui lòng thử lại sau ít phút hoặc chuyển EMBEDDING_PROVIDER=openai."
+                            ) from None
+                        raise
+                    if model != self.model_name:
+                        self.model_name = model
+                    return resp.json()
 
         if last_exc is not None:
             raise last_exc
@@ -141,11 +232,15 @@ class GeminiAPIEmbeddings:
         return [float(v) for v in data["embedding"]["values"]]
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        import time
+
         if not texts:
             return []
         results: List[List[float]] = []
-        batch_size = 50
+        batch_size = 40
         for i in range(0, len(texts), batch_size):
+            if i > 0:
+                time.sleep(1.0)
             batch = texts[i : i + batch_size]
             data = self._post_with_fallback(
                 "batchEmbedContents",
@@ -306,12 +401,11 @@ class ChromaVectorStoreManager:
         self.collection_name = collection_name or settings.CHROMA_COLLECTION_NAME
         self.embedding_function = embedding_function or get_embedding_function()
 
-        # Tạo thư mục lưu trữ nếu chưa có
-        Path(self.persist_directory).mkdir(parents=True, exist_ok=True)
-
         self._client: Any = shared_client
         self._collection: Any = None
         self._in_memory_docs: Dict[str, Document] = {}  # Fallback buffer nếu chromadb chưa cài
+
+        pg_url = get_postgres_url() if (persist_directory is None and shared_client is None and has_psycopg()) else None
         if self._client is not None:
             try:
                 self._collection = self._client.get_or_create_collection(
@@ -321,7 +415,22 @@ class ChromaVectorStoreManager:
             except Exception as e:
                 logger.exception("Không thể tạo/mở collection '%s': %s", self.collection_name, e)
                 raise VectorStoreConnectionError(self.persist_directory, str(e))
+        elif pg_url:
+            try:
+                from rag.pg_vector_store import PostgresVectorClient
+
+                self._client = PostgresVectorClient(pg_url)
+                self._collection = self._client.get_or_create_collection(name=self.collection_name)
+                logger.info(
+                    "Đã kết nối thành công PostgreSQL + pgvector (Neon), Collection: '%s'.",
+                    self.collection_name,
+                )
+            except Exception as e:
+                logger.exception("Không thể khởi tạo PostgreSQL pgvector: %s", e)
+                raise VectorStoreConnectionError("postgresql", str(e))
         else:
+            # Tạo thư mục lưu trữ cục bộ nếu chưa có (chỉ khi dùng ChromaDB local)
+            Path(self.persist_directory).mkdir(parents=True, exist_ok=True)
             self._init_chroma()
 
     def _init_chroma(self) -> None:

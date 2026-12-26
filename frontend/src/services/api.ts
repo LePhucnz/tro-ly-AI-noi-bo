@@ -338,20 +338,88 @@ export async function stopChatStream(sessionId: string): Promise<void> {
   }
 }
 
+const DIRECT_UPLOAD_MAX_BYTES = 512 * 1024; // 512 KB
+const BLOB_CHUNK_BYTES = 512 * 1024; // 512 KB mỗi lát cắt (ổn định kể cả mạng upload chậm & vượt giới hạn 4.5 MB Vercel)
+const BLOB_UPLOAD_CONCURRENCY = 3;
+
 export async function uploadDocument(
   file: File
 ): Promise<{ ok: boolean; data?: IngestResponse; error?: string }> {
   try {
-    const formData = new FormData();
-    formData.append('file', file);
-    const resp = await authFetch(`${API_BASE}/api/v1/documents/upload`, {
-      method: 'POST',
-      body: formData,
-    });
-    if (!resp.ok) {
-      return { ok: false, error: `Lỗi: ${await parseError(resp)}` };
+    if (file.size <= DIRECT_UPLOAD_MAX_BYTES) {
+      const formData = new FormData();
+      formData.append('file', file);
+      const resp = await authFetch(`${API_BASE}/api/v1/documents/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!resp.ok) {
+        return { ok: false, error: `Lỗi: ${await parseError(resp)}` };
+      }
+      const data = (await resp.json()) as IngestResponse;
+      return { ok: true, data };
     }
-    const data = (await resp.json()) as IngestResponse;
+
+    // Tệp lớn (> 512 KB): cắt lát 512 KB, tải song song (có retry) lên Vercel Blob rồi ghép & nạp RAG
+    const uploadId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+    const totalParts = Math.ceil(file.size / BLOB_CHUNK_BYTES);
+    const partUrls: string[] = new Array(totalParts);
+
+    const uploadPart = async (partIndex: number): Promise<void> => {
+      const start = partIndex * BLOB_CHUNK_BYTES;
+      const end = Math.min(file.size, start + BLOB_CHUNK_BYTES);
+      const slice = file.slice(start, end);
+
+      let lastErr = '';
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const chunkForm = new FormData();
+        chunkForm.append('upload_id', uploadId);
+        chunkForm.append('part_index', String(partIndex));
+        chunkForm.append('file', slice, `part_${partIndex}`);
+
+        try {
+          const chunkResp = await authFetch(`${API_BASE}/api/v1/documents/upload-chunk`, {
+            method: 'POST',
+            body: chunkForm,
+          });
+          if (chunkResp.ok) {
+            const chunkData = (await chunkResp.json()) as { url: string };
+            partUrls[partIndex] = chunkData.url;
+            return;
+          }
+          lastErr = await parseError(chunkResp);
+        } catch (err) {
+          lastErr = String(err);
+        }
+      }
+      throw new Error(`Lỗi tải phần ${partIndex + 1}/${totalParts}: ${lastErr}`);
+    };
+
+    for (let i = 0; i < totalParts; i += BLOB_UPLOAD_CONCURRENCY) {
+      const batch: Promise<void>[] = [];
+      for (let j = i; j < Math.min(i + BLOB_UPLOAD_CONCURRENCY, totalParts); j++) {
+        batch.push(uploadPart(j));
+      }
+      await Promise.all(batch);
+    }
+
+    const completeResp = await authFetch(`${API_BASE}/api/v1/documents/upload-complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        upload_id: uploadId,
+        file_name: file.name,
+        part_urls: partUrls,
+      }),
+    });
+    if (!completeResp.ok) {
+      return { ok: false, error: `Lỗi: ${await parseError(completeResp)}` };
+    }
+    const data = (await completeResp.json()) as IngestResponse;
     return { ok: true, data };
   } catch (err) {
     return { ok: false, error: `Không thể tải lên: ${String(err)}` };

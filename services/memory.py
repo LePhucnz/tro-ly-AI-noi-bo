@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from core.config import get_settings
+from core.db import UnifiedConnection, get_postgres_url
 
 DEFAULT_OWNER_KEY = "__default__"
 
@@ -66,59 +67,100 @@ class MemoryManager:
     - Thread-safe khi có nhiều request đồng thời.
     """
 
-    def __init__(self, max_history_messages: int = 30, db_path: Optional[str] = None):
+    def __init__(
+        self,
+        max_history_messages: int = 30,
+        db_path: Optional[str] = None,
+        pg_url: Optional[str] = None,
+    ):
         self._max_history = max(1, int(max_history_messages))
+        self._pg_url: Optional[str] = pg_url
         self._db_path: Optional[str] = str(db_path) if db_path else None
         self._storage: Dict[Tuple[str, str], List[ChatMessage]] = {}
         self._session_meta: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._lock = threading.RLock()
 
-        if self._db_path:
+        if self._pg_url:
+            self._init_schema()
+        elif self._db_path:
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
             self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        assert self._db_path is not None
-        conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+    @property
+    def _use_db(self) -> bool:
+        return bool(self._pg_url or self._db_path)
+
+    def _connect(self) -> UnifiedConnection:
+        return UnifiedConnection(pg_url=self._pg_url, sqlite_path=self._db_path)
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS chat_sessions (
-                    owner_id TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    PRIMARY KEY (owner_id, session_id)
-                );
+            if self._pg_url:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_sessions (
+                        owner_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        created_at DOUBLE PRECISION NOT NULL,
+                        updated_at DOUBLE PRECISION NOT NULL,
+                        PRIMARY KEY (owner_id, session_id)
+                    );
 
-                CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner_updated
-                    ON chat_sessions (owner_id, updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner_updated
+                        ON chat_sessions (owner_id, updated_at DESC);
 
-                CREATE TABLE IF NOT EXISTS chat_messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_id TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    timestamp REAL NOT NULL,
-                    citations_json TEXT,
-                    analytics_json TEXT,
-                    FOREIGN KEY (owner_id, session_id)
-                        REFERENCES chat_sessions (owner_id, session_id)
-                        ON DELETE CASCADE
-                );
+                    CREATE TABLE IF NOT EXISTS chat_messages (
+                        id BIGSERIAL PRIMARY KEY,
+                        owner_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        timestamp DOUBLE PRECISION NOT NULL,
+                        citations_json TEXT,
+                        analytics_json TEXT,
+                        FOREIGN KEY (owner_id, session_id)
+                            REFERENCES chat_sessions (owner_id, session_id)
+                            ON DELETE CASCADE
+                    );
 
-                CREATE INDEX IF NOT EXISTS idx_chat_messages_owner_session_id
-                    ON chat_messages (owner_id, session_id, id);
-                """
-            )
+                    CREATE INDEX IF NOT EXISTS idx_chat_messages_owner_session_id
+                        ON chat_messages (owner_id, session_id, id);
+                    """
+                )
+            else:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_sessions (
+                        owner_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        PRIMARY KEY (owner_id, session_id)
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner_updated
+                        ON chat_sessions (owner_id, updated_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS chat_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        owner_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        timestamp REAL NOT NULL,
+                        citations_json TEXT,
+                        analytics_json TEXT,
+                        FOREIGN KEY (owner_id, session_id)
+                            REFERENCES chat_sessions (owner_id, session_id)
+                            ON DELETE CASCADE
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_chat_messages_owner_session_id
+                        ON chat_messages (owner_id, session_id, id);
+                    """
+                )
 
     def _append_message(
         self,
@@ -130,7 +172,7 @@ class MemoryManager:
         owner_key = _normalize_owner(owner_id)
         now_ts = msg.timestamp
 
-        if self._db_path:
+        if self._use_db:
             citations_json = json.dumps(msg.citations or [], ensure_ascii=False)
             analytics_json = (
                 json.dumps(msg.analytics, ensure_ascii=False)
@@ -226,7 +268,7 @@ class MemoryManager:
     ) -> List[ChatMessage]:
         """Lấy danh sách các tin nhắn trong session của `owner_id`."""
         owner_key = _normalize_owner(owner_id)
-        if self._db_path:
+        if self._use_db:
             with self._lock, self._connect() as conn:
                 rows = conn.execute(
                     """
@@ -295,7 +337,7 @@ class MemoryManager:
     ) -> bool:
         """Xóa toàn bộ lịch sử của một session thuộc `owner_id`."""
         owner_key = _normalize_owner(owner_id)
-        if self._db_path:
+        if self._use_db:
             with self._lock, self._connect() as conn:
                 cur = conn.execute(
                     "DELETE FROM chat_sessions WHERE owner_id = ? AND session_id = ?",
@@ -323,7 +365,7 @@ class MemoryManager:
             return False
         owner_key = _normalize_owner(owner_id)
         now_ts = time.time()
-        if self._db_path:
+        if self._use_db:
             with self._lock, self._connect() as conn:
                 cur = conn.execute(
                     """
@@ -350,7 +392,7 @@ class MemoryManager:
     def list_sessions_summary(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Liệt kê tóm tắt các phiên hội thoại của `owner_id` kèm tiêu đề và số tin nhắn."""
         owner_key = _normalize_owner(owner_id)
-        if self._db_path:
+        if self._use_db:
             with self._lock, self._connect() as conn:
                 rows = conn.execute(
                     """
@@ -411,7 +453,7 @@ class MemoryManager:
         if len(self._storage[key]) > self._max_history:
             self._storage[key] = self._storage[key][-self._max_history:]
 
-    def _trim_session_db(self, conn: sqlite3.Connection, owner_key: str, session_id: str) -> None:
+    def _trim_session_db(self, conn: Any, owner_key: str, session_id: str) -> None:
         conn.execute(
             """
             DELETE FROM chat_messages
@@ -433,12 +475,16 @@ _memory_singleton_lock = threading.Lock()
 
 
 def get_memory_manager() -> MemoryManager:
-    """Lấy hoặc khởi tạo instance singleton bền vững (SQLite) của MemoryManager."""
+    """Lấy hoặc khởi tạo instance singleton bền vững (PostgreSQL hoặc SQLite) của MemoryManager."""
     global _memory_manager_instance
     with _memory_singleton_lock:
         if _memory_manager_instance is None:
-            settings = get_settings()
-            _memory_manager_instance = MemoryManager(db_path=settings.APP_USERS_DB_PATH)
+            pg_url = get_postgres_url()
+            if pg_url:
+                _memory_manager_instance = MemoryManager(pg_url=pg_url)
+            else:
+                settings = get_settings()
+                _memory_manager_instance = MemoryManager(db_path=settings.APP_USERS_DB_PATH)
         return _memory_manager_instance
 
 

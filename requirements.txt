@@ -1,34 +1,34 @@
+# ==============================================================================
+# Core Backend Requirements (Vercel Serverless + Neon pgvector & Vercel Blob)
+# - Dùng tự động trên Vercel Python Functions (giữ kích thước bundle < 250 MB).
+# - Để chạy đầy đủ Local / Docker (ChromaDB + Sentence-Transformers + Pytest):
+#     pip install -r requirements-local.txt
+# - Để chạy trên Cloud Container 512 MB RAM (Render Free/Starter, không PyTorch):
+#     pip install -r requirements-render.txt
+# ==============================================================================
+
 # --- FastAPI Backend & API Layer ---
 fastapi>=0.110.0
 uvicorn[standard]>=0.28.0
 sse-starlette>=2.0.0
 python-multipart>=0.0.9
+python-dotenv>=1.0.0
 httpx>=0.27.0
 pydantic>=2.6.0
 pydantic-settings>=2.2.0
 
-# --- Core RAG, LangChain & ChromaDB Dependencies ---
-langchain>=0.2.0
-langchain-core>=0.2.0
-langchain-community>=0.2.0
-langchain-text-splitters>=0.2.0
-langchain-chroma>=0.1.0
-chromadb>=0.4.22
-sentence-transformers>=2.6.0
+# --- PostgreSQL / Neon (pgvector), Vercel Blob & Hybrid BM25 ---
+psycopg[binary]>=3.2.0
+vercel>=0.13.0
 rank-bm25>=0.2.2
 
-# --- Document Loaders, Excel Export & LLM/Speech Clients ---
-# (Lưu ý: Xác thực JWT HS256 / PBKDF2-HMAC-SHA256, SQLite & chạy ngầm SSE dùng Python stdlib)
+# --- Document Loaders, Excel Formula/Report Engine & LLM/Speech Clients ---
 pypdf>=4.0.0
 python-docx>=1.1.0
 docx2txt>=0.8
 pandas>=2.2.0
 openpyxl>=3.1.0
+python-calamine>=0.2.0
 openai>=1.0.0
-# TTS tiếng Việt cho Phỏng vấn AI: Edge TTS (chính, có retry) -> gTTS (fallback sạch, tránh giọng eSpeak rè trên Linux)
 edge-tts>=6.1.12
 gTTS>=2.5.0
-
-# --- Testing ---
-pytest>=8.0.0
-pytest-asyncio>=0.23.0

@@ -1,5 +1,5 @@
 # Git & Version Control
-.git
+.git/
 .gitignore
 
 # Python Virtual Environments & Caches
@@ -17,10 +17,12 @@ __pycache__/
 .hypothesis/
 *.egg-info/
 
-# Sensitive & Environment Files (loaded at runtime via docker-compose)
+# Sensitive & Environment Files (nạp lúc runtime qua docker-compose / platform env)
 .env
 .env.*
+.env*
 !.env.example
+.auth_secret
 *.pem
 *.key
 *.cert
@@ -31,23 +33,28 @@ chroma_db/
 *.sqlite
 *.sqlite3*
 *.db
+*.db-wal
+*.db-shm
 .user_uploaded/
 uploads/
 analytics_uploads/
 tmp_uploads/
+rag_blob_chunks/
 temp_cv/
 logs/
 *.log
 tmp/
 temp/
 
-# Frontend Build Artifacts (built inside frontend/Dockerfile)
+# Frontend Build Artifacts & Vercel Metadata
+.vercel/
+frontend/.vercel/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/.env*
 
-# Non-runtime Repository & Test Directories
+# Non-runtime Repository, Reports & Test Directories
 tests/
 tests_rag/
 docs/
@@ -56,8 +63,11 @@ fastapi/
 scripts/
 uv.lock
 *.md
-=3.1.0
-cd
-npm
+*.docx
+~$*
 Dockerfile*
 docker-compose*.yml
+Caddyfile
+render.yaml
+railway.json
+vercel.json
